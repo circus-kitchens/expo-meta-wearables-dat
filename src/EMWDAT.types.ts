@@ -200,6 +200,86 @@ export type PermissionErrorCode =
 
 export type WearablesHandleURLErrorCode = "registrationError" | "unregistrationError";
 
+// =============================================================================
+// DISPLAY TYPES
+// =============================================================================
+
+export type DisplayState = "stopped" | "starting" | "started" | "stopping";
+
+export type DisplayErrorCode =
+  | "capabilityDenied"
+  | "deviceDisconnected"
+  | "invalidSessionState"
+  | "renderingFailed"
+  | "unexpectedError";
+
+export type DisplayContentDirection = "column" | "row" | "columnReverse" | "rowReverse";
+export type DisplayContentAlignment = "start" | "center" | "end" | "stretch";
+export type DisplayTextStyle = "heading" | "body" | "meta";
+export type DisplayTextColor = "primary" | "secondary";
+export type DisplayButtonStyle = "primary" | "secondary" | "outline";
+export type DisplayImageSizePreset = "icon" | "fill";
+export type DisplayIconStyle = "filled" | "outline";
+export type DisplayCornerRadius = "none" | "small" | "medium";
+
+export type DisplayContentBackground = "card" | "none";
+
+/** Shared FlexBox props (root or nested). */
+export type DisplayFlexBoxProps = {
+  direction?: DisplayContentDirection;
+  gap?: number;
+  /** Main-axis alignment (row = horizontal, column = vertical). */
+  alignment?: DisplayContentAlignment;
+  /** Cross-axis alignment. */
+  crossAlignment?: DisplayContentAlignment;
+  paddingAll?: number;
+  paddingTop?: number;
+  paddingBottom?: number;
+  paddingStart?: number;
+  paddingEnd?: number;
+  onPressId?: string;
+  /** When `"card"`, renders the SDK card background. Defaults to none (SDK default). */
+  background?: DisplayContentBackground;
+  /** Wrap children to the next line (useful for button rows). */
+  wrap?: boolean;
+  /** Proportional grow when this flexBox is a child of another flexBox. */
+  flexGrow?: number;
+  flexShrink?: number;
+  /** Override parent crossAlignment for this flexBox child. */
+  alignSelf?: DisplayContentAlignment;
+};
+
+export type DisplayContentNode =
+  | ({
+      type: "flexBox";
+      children: DisplayContentNode[];
+    } & DisplayFlexBoxProps)
+  | {
+      type: "text";
+      content: string;
+      style?: DisplayTextStyle;
+      color?: DisplayTextColor;
+    }
+  | {
+      type: "button";
+      label: string;
+      style?: DisplayButtonStyle;
+      onPressId: string;
+      /** Built-in SDK icon (camelCase on iOS, e.g. `"checkmark"`, `"videoCamera"`). */
+      iconName?: string;
+    }
+  | {
+      type: "image";
+      uri: string;
+      sizePreset?: DisplayImageSizePreset;
+      cornerRadius?: DisplayCornerRadius;
+    }
+  | {
+      type: "icon";
+      name: string;
+      style?: DisplayIconStyle;
+    };
+
 /** Discriminated union — errors with associated values carry extra fields. */
 export type StreamSessionError =
   | { type: "internalError" }
@@ -253,6 +333,9 @@ export type EMWDATModuleEvents = {
     message?: string;
   }) => void;
   onCapabilityStateChange: (payload: { sessionId: string; state: CapabilityState }) => void;
+  onDisplayStateChange: (payload: { sessionId: string; state: DisplayState }) => void;
+  onDisplayInteraction: (payload: { sessionId: string; interactionId: string }) => void;
+  onDisplayError: (payload: { sessionId: string; error: DisplayErrorCode }) => void;
 };
 
 export type EMWDATEventName = keyof EMWDATModuleEvents;
@@ -278,6 +361,9 @@ export interface MetaWearablesCallbacks {
     message?: string
   ) => void;
   onCapabilityStateChange?: (sessionId: string, state: CapabilityState) => void;
+  onDisplayStateChange?: (sessionId: string, state: DisplayState) => void;
+  onDisplayInteraction?: (sessionId: string, interactionId: string) => void;
+  onDisplayError?: (sessionId: string, error: DisplayErrorCode) => void;
 }
 
 // =============================================================================
@@ -321,12 +407,18 @@ export interface UseMetaWearablesReturn {
   refreshDevices: () => Promise<Device[]>;
 
   // Actions — session-based streaming
-  createSession: (deviceId?: DeviceIdentifier) => Promise<string>;
+  createSession: (deviceId?: DeviceIdentifier, displayCapableOnly?: boolean) => Promise<string>;
   startSession: (sessionId: string) => Promise<void>;
   stopSession: (sessionId: string) => Promise<void>;
   addStreamToSession: (sessionId: string, config?: Partial<StreamSessionConfig>) => Promise<void>;
   removeStreamFromSession: (sessionId: string) => Promise<void>;
   capturePhoto: (format?: PhotoCaptureFormat) => Promise<void>;
+
+  // Actions — display
+  displayStates: Record<string, DisplayState>;
+  addDisplayToSession: (sessionId: string) => Promise<void>;
+  removeDisplayFromSession: (sessionId: string) => Promise<void>;
+  sendDisplayContent: (sessionId: string, contentTree: DisplayContentNode) => Promise<void>;
 
   // Actions — mock device kit
   enableMockDeviceKit: (config?: MockDeviceKitConfig) => Promise<void>;
@@ -369,4 +461,6 @@ export interface EMWDATPluginProps {
   bluetoothUsageDescription?: string;
   /** GitHub token for accessing Meta Wearables Maven packages. Falls back to GITHUB_TOKEN env var. */
   githubToken?: string;
+  /** Enable the Device Access Toolkit App Model (DAM). Required for Display capability. Default: false. */
+  damEnabled?: boolean;
 }

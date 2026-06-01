@@ -72,6 +72,9 @@ describe("configure", () => {
     await act(async () => {
       renderHook(() => useMetaWearables());
     });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     expect(m.configure).toHaveBeenCalledTimes(1);
   });
 
@@ -243,6 +246,7 @@ describe("requestPermission", () => {
 
   it("delegates when configured and registered", async () => {
     m.getRegistrationStateAsync.mockResolvedValue("registered");
+    m.checkPermissionStatus.mockResolvedValue("denied");
 
     const { result } = renderHook(() => useMetaWearables({ autoConfig: false }));
 
@@ -255,7 +259,30 @@ describe("requestPermission", () => {
       status = await result.current.requestPermission("camera");
     });
 
+    expect(m.checkPermissionStatus).toHaveBeenCalledWith("camera");
     expect(m.requestPermission).toHaveBeenCalledWith("camera");
+    expect(status).toBe("granted");
+  });
+
+  it("skips native request when check reports granted", async () => {
+    m.getRegistrationStateAsync.mockResolvedValue("registered");
+    m.checkPermissionStatus.mockResolvedValue("granted");
+
+    const { result } = renderHook(() => useMetaWearables({ autoConfig: false }));
+
+    await act(async () => {
+      await result.current.configure();
+    });
+
+    m.requestPermission.mockClear();
+
+    let status: string | undefined;
+    await act(async () => {
+      status = await result.current.requestPermission("camera");
+    });
+
+    expect(m.checkPermissionStatus).toHaveBeenCalledWith("camera");
+    expect(m.requestPermission).not.toHaveBeenCalled();
     expect(status).toBe("granted");
   });
 });
@@ -285,48 +312,19 @@ describe("session-based streaming", () => {
     expect(m.createSession).toHaveBeenCalled();
   });
 
-  it("addStreamToSession checks permission then delegates", async () => {
-    m.checkPermissionStatus.mockResolvedValue("granted");
-
+  it("addStreamToSession delegates to native", async () => {
     const { result } = renderHook(() => useMetaWearables({ autoConfig: false }));
     await configureRegistered(result);
 
     await act(async () => {
-      await result.current.addStreamToSession("session-123", { resolution: "high" });
+      await result.current.addStreamToSession("session-123", {
+        resolution: "high",
+      });
     });
 
-    expect(m.checkPermissionStatus).toHaveBeenCalledWith("camera");
-    expect(m.addStreamToSession).toHaveBeenCalledWith("session-123", { resolution: "high" });
-  });
-
-  it("addStreamToSession requests permission if denied", async () => {
-    m.checkPermissionStatus.mockResolvedValue("denied");
-    m.requestPermission.mockResolvedValue("granted");
-
-    const { result } = renderHook(() => useMetaWearables({ autoConfig: false }));
-    await configureRegistered(result);
-
-    await act(async () => {
-      await result.current.addStreamToSession("session-123");
+    expect(m.addStreamToSession).toHaveBeenCalledWith("session-123", {
+      resolution: "high",
     });
-
-    expect(m.requestPermission).toHaveBeenCalledWith("camera");
-    expect(m.addStreamToSession).toHaveBeenCalled();
-  });
-
-  it("addStreamToSession throws if permission denied after request", async () => {
-    m.checkPermissionStatus.mockResolvedValue("denied");
-    m.requestPermission.mockResolvedValue("denied");
-
-    const { result } = renderHook(() => useMetaWearables({ autoConfig: false }));
-    await configureRegistered(result);
-
-    await act(async () => {
-      await expect(result.current.addStreamToSession("session-123")).rejects.toThrow(
-        "Camera permission required"
-      );
-    });
-    expect(m.addStreamToSession).not.toHaveBeenCalled();
   });
 
   it("stopSession delegates to native", async () => {
@@ -392,13 +390,19 @@ describe("events", () => {
     const listeners = getListeners();
 
     await act(async () => {
-      listeners.onDeviceSessionStateChange({ sessionId: "s1", state: "started" });
+      listeners.onDeviceSessionStateChange({
+        sessionId: "s1",
+        state: "started",
+      });
     });
 
     expect(result.current.deviceSessionStates).toEqual({ s1: "started" });
 
     await act(async () => {
-      listeners.onDeviceSessionStateChange({ sessionId: "s1", state: "stopped" });
+      listeners.onDeviceSessionStateChange({
+        sessionId: "s1",
+        state: "stopped",
+      });
     });
 
     expect(result.current.deviceSessionStates).toEqual({});
@@ -514,10 +518,11 @@ describe("events", () => {
 
     const { unmount } = renderHook(() => useMetaWearables({ autoConfig: false }));
 
-    // 12 events: registration, devices, linkState, streamState, videoFrame,
+    // 15 events: registration, devices, linkState, streamState, videoFrame,
     // photoCaptured, streamError, permissionStatus, compatibility,
-    // deviceSessionState, deviceSessionError, capabilityState
-    expect(removeFns.length).toBe(12);
+    // deviceSessionState, deviceSessionError, capabilityState,
+    // displayStateChange, displayInteraction, displayError
+    expect(removeFns.length).toBe(15);
 
     unmount();
 

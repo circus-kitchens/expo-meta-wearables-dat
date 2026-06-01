@@ -45,7 +45,14 @@ export {
   mockDeviceSetCameraFeedFromCamera,
   mockSetPermissionStatus,
   mockSetPermissionRequestResult,
+  // Display
+  addDisplayToSession,
+  removeDisplayFromSession,
+  sendDisplayContent,
 } from "./EMWDATModule";
 
 // Types
 export * from "./EMWDAT.types";
+
+// Display layout helpers (JSON tree builders)
+export * from "./displayLayout";
