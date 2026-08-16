@@ -14,6 +14,8 @@ import {
   mockDeviceSetCameraFeed,
   mockDeviceSetCapturedImage,
   mockDeviceSetCameraFeedFromCamera,
+  mockDeviceTap,
+  mockDeviceTapAndHold,
   mockSetPermissionStatus,
   mockSetPermissionRequestResult,
 } from "../EMWDATModule";
@@ -36,6 +38,8 @@ jest.mock("expo", () => ({
     mockDeviceSetCameraFeed: jest.fn().mockResolvedValue(undefined),
     mockDeviceSetCapturedImage: jest.fn().mockResolvedValue(undefined),
     mockDeviceSetCameraFeedFromCamera: jest.fn().mockResolvedValue(undefined),
+    mockDeviceTap: jest.fn().mockResolvedValue(undefined),
+    mockDeviceTapAndHold: jest.fn().mockResolvedValue(undefined),
     mockSetPermissionStatus: jest.fn().mockResolvedValue(undefined),
     mockSetPermissionRequestResult: jest.fn().mockResolvedValue(undefined),
     addListener: jest.fn(),
@@ -70,6 +74,11 @@ describe("Mock device kit lifecycle", () => {
 describe("Mock device pairing", () => {
   it("pairMockDevice returns device id", async () => {
     const id = await pairMockDevice();
+    expect(id).toBe("mock-id-123");
+  });
+
+  it("pairMockDevice accepts a glasses model", async () => {
+    const id = await pairMockDevice("metaGlasses");
     expect(id).toBe("mock-id-123");
   });
 
@@ -124,6 +133,14 @@ describe("Mock device simulation", () => {
     await expect(
       mockDeviceSetCameraFeedFromCamera("mock-id-123", "front")
     ).resolves.toBeUndefined();
+  });
+
+  it("mockDeviceTap resolves", async () => {
+    await expect(mockDeviceTap("mock-id-123")).resolves.toBeUndefined();
+  });
+
+  it("mockDeviceTapAndHold resolves", async () => {
+    await expect(mockDeviceTapAndHold("mock-id-123")).resolves.toBeUndefined();
   });
 });
 

@@ -23,7 +23,9 @@ public final class WearablesManager {
     private var devicesToken: AnyListenerToken?
     private var deviceLinkStateTokens: [DeviceIdentifier: AnyListenerToken] = [:]
     private var deviceCompatibilityTokens: [DeviceIdentifier: AnyListenerToken] = [:]
-    private var deviceSessionStateTokens: [DeviceIdentifier: AnyListenerToken] = [:]
+    /// Per-device health observation (`thermalLevel`). Replaces the
+    /// `addDeviceSessionStateListener(forDeviceId:)` API removed in SDK 0.7.
+    private var deviceStateTasks: [DeviceIdentifier: Task<Void, Never>] = [:]
     private var urlCallbackObserver: NSObjectProtocol?
 
     // MARK: - Device Sessions
@@ -146,7 +148,8 @@ public final class WearablesManager {
         for deviceId in removedDevices {
             deviceLinkStateTokens[deviceId] = nil
             deviceCompatibilityTokens[deviceId] = nil
-            deviceSessionStateTokens[deviceId] = nil
+            deviceStateTasks[deviceId]?.cancel()
+            deviceStateTasks[deviceId] = nil
             logger.debug("Manager", "Removed device listeners", context: ["deviceId": deviceId])
         }
 
@@ -169,14 +172,13 @@ public final class WearablesManager {
                 }
                 deviceCompatibilityTokens[deviceId] = compatToken
 
-                // Session state listener (async in SDK 0.6)
-                Task { [weak self] in
-                    let sessionToken = await Wearables.shared.addDeviceSessionStateListener(forDeviceId: deviceId) { [weak self] state in
-                        Task { @MainActor in
-                            self?.handleDeviceSessionStateChange(deviceId: deviceId, sessionState: state)
-                        }
+                // Device health (thermal) stream — always-on, no session required.
+                // Added in SDK 0.7 alongside the removal of the per-device session-state listener.
+                deviceStateTasks[deviceId] = Task { @MainActor [weak self] in
+                    for await state in Wearables.shared.deviceStateStream(for: deviceId) {
+                        guard !Task.isCancelled else { return }
+                        self?.handleDeviceStateChange(deviceId: deviceId, deviceState: state)
                     }
-                    self?.deviceSessionStateTokens[deviceId] = sessionToken
                 }
 
                 logger.debug("Manager", "Added device listeners", context: ["deviceId": deviceId])
@@ -225,15 +227,15 @@ public final class WearablesManager {
         emitDeviceList()
     }
 
-    private func handleDeviceSessionStateChange(deviceId: DeviceIdentifier, sessionState: SessionState) {
-        logger.info("Manager", "Device session state changed", context: [
+    private func handleDeviceStateChange(deviceId: DeviceIdentifier, deviceState: DeviceState) {
+        logger.debug("Manager", "Device state changed", context: [
             "deviceId": deviceId,
-            "sessionState": String(describing: sessionState)
+            "thermalLevel": String(describing: deviceState.thermalLevel)
         ])
 
-        emitEvent("onDeviceSessionStateChange", [
+        emitEvent("onDeviceStateChange", [
             "deviceId": deviceId,
-            "sessionState": mapSessionState(sessionState)
+            "thermalLevel": mapThermalLevel(deviceState.thermalLevel)
         ])
     }
 
@@ -305,7 +307,7 @@ public final class WearablesManager {
         session.stop()
     }
 
-    /// Get the DeviceSession for a given sessionId (used by StreamSessionManager).
+    /// Get the DeviceSession for a given sessionId (used by CameraManager).
     public func getSession(sessionId: String) -> DeviceSession? {
         return sessions[sessionId]
     }
@@ -368,6 +370,34 @@ public final class WearablesManager {
         try await Wearables.shared.startUnregistration()
     }
 
+    // MARK: - Meta AI Navigation (SDK 0.7+)
+
+    /// Open the Meta AI firmware-update screen for the connected device.
+    public func openFirmwareUpdate() async throws {
+        guard isConfigured else {
+            throw WearablesManagerError.notConfigured
+        }
+        logger.info("Manager", "Opening firmware update")
+        do {
+            try await Wearables.shared.openFirmwareUpdate()
+        } catch {
+            throw WearablesManagerError.navigationFailed(mapNavigationError(error))
+        }
+    }
+
+    /// Open the Meta AI DAT-glasses-app update destination for this app.
+    public func openDATGlassesAppUpdate() async throws {
+        guard isConfigured else {
+            throw WearablesManagerError.notConfigured
+        }
+        logger.info("Manager", "Opening DAT glasses app update")
+        do {
+            try await Wearables.shared.openDATGlassesAppUpdate()
+        } catch {
+            throw WearablesManagerError.navigationFailed(mapNavigationError(error))
+        }
+    }
+
     // MARK: - Permissions
 
     public func checkPermissionStatus(_ permission: Permission) async throws -> PermissionStatus {
@@ -420,19 +450,21 @@ public final class WearablesManager {
             "name": device.name,
             "linkState": mapLinkState(device.linkState),
             "deviceType": mapDeviceType(device.deviceType()),
-            "compatibility": mapCompatibility(device.compatibility())
+            "compatibility": mapCompatibility(device.compatibility()),
+            // Added in SDK 0.7 / 0.9 — whether the device can render Display content.
+            "supportsDisplay": device.supportsDisplay()
         ]
     }
 
     // MARK: - Mapping Helpers
 
+    /// `RegistrationState` is `@frozen`.
     private func mapRegistrationState(_ state: RegistrationState) -> String {
         switch state {
         case .unavailable: return "unavailable"
         case .available: return "available"
         case .registering: return "registering"
         case .registered: return "registered"
-        @unknown default: return "unavailable"
         }
     }
 
@@ -444,12 +476,12 @@ public final class WearablesManager {
         }
     }
 
+    /// `LinkState` is `@frozen`.
     private func mapLinkState(_ linkState: LinkState) -> String {
         switch linkState {
         case .connected: return "connected"
         case .connecting: return "connecting"
         case .disconnected: return "disconnected"
-        @unknown default: return "disconnected"
         }
     }
 
@@ -463,17 +495,7 @@ public final class WearablesManager {
         }
     }
 
-    private func mapSessionState(_ state: SessionState) -> String {
-        switch state {
-        case .stopped: return "stopped"
-        case .waitingForDevice: return "waitingForDevice"
-        case .running: return "running"
-        case .paused: return "paused"
-        case .unknown: return "unknown"
-        @unknown default: return "unknown"
-        }
-    }
-
+    /// `DeviceType` is a resilient (non-frozen) `String` enum.
     private func mapDeviceType(_ deviceType: DeviceType) -> String {
         switch deviceType {
         case .rayBanMeta: return "rayBanMeta"
@@ -481,11 +503,13 @@ public final class WearablesManager {
         case .oakleyMetaVanguard: return "oakleyMetaVanguard"
         case .metaRayBanDisplay: return "metaRayBanDisplay"
         case .rayBanMetaOptics: return "rayBanMetaOptics"
+        case .metaGlasses: return "metaGlasses"
         case .unknown: return "unknown"
         @unknown default: return "unknown"
         }
     }
 
+    /// `DeviceSessionState` is `@frozen`.
     private func mapDeviceSessionState(_ state: DeviceSessionState) -> String {
         switch state {
         case .idle: return "idle"
@@ -494,10 +518,11 @@ public final class WearablesManager {
         case .paused: return "paused"
         case .stopping: return "stopping"
         case .stopped: return "stopped"
-        @unknown default: return "stopped"
         }
     }
 
+    /// `DeviceSessionError` is `@frozen`. Cases added in SDK 0.7–0.9 cover thermal,
+    /// battery, peak-power, glasses-app-update and DWA availability conditions.
     private func mapDeviceSessionError(_ error: DeviceSessionError) -> String {
         switch error {
         case .noEligibleDevice: return "noEligibleDevice"
@@ -506,8 +531,35 @@ public final class WearablesManager {
         case .sessionIdle: return "sessionIdle"
         case .capabilityAlreadyActive: return "capabilityAlreadyActive"
         case .capabilityNotFound: return "capabilityNotFound"
-        case .unexpectedError(_): return "unexpectedError"
-        @unknown default: return "unexpectedError"
+        case .thermalCritical: return "thermalCritical"
+        case .thermalEmergency: return "thermalEmergency"
+        case .peakPowerShutdown: return "peakPowerShutdown"
+        case .batteryCritical: return "batteryCritical"
+        case .datAppOnTheGlassesUpdateRequired: return "datAppOnTheGlassesUpdateRequired"
+        case .dwaUnavailable: return "dwaUnavailable"
+        case .unexpectedError: return "unexpectedError"
+        }
+    }
+
+    /// `ThermalLevel` is `@frozen`. Added in SDK 0.7.
+    private func mapThermalLevel(_ level: ThermalLevel) -> String {
+        switch level {
+        case .unknown: return "unknown"
+        case .none: return "none"
+        case .light: return "light"
+        case .moderate: return "moderate"
+        case .severe: return "severe"
+        case .critical: return "critical"
+        case .emergency: return "emergency"
+        case .shutdown: return "shutdown"
+        }
+    }
+
+    /// `NavigationError` is `@frozen`. Added in SDK 0.7.
+    private func mapNavigationError(_ error: NavigationError) -> String {
+        switch error {
+        case .metaAINotInstalled: return "metaAINotInstalled"
+        case .notRegistered: return "notRegistered"
         }
     }
 
@@ -519,7 +571,8 @@ public final class WearablesManager {
         devicesToken = nil
         deviceLinkStateTokens.removeAll()
         deviceCompatibilityTokens.removeAll()
-        deviceSessionStateTokens.removeAll()
+        deviceStateTasks.values.forEach { $0.cancel() }
+        deviceStateTasks.removeAll()
         sessionStateTokens.removeAll()
         sessionErrorTokens.removeAll()
         sessions.removeAll()
@@ -537,6 +590,7 @@ public enum WearablesManagerError: LocalizedError {
     case alreadyConfigured
     case notConfigured
     case sessionNotFound(String)
+    case navigationFailed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -546,6 +600,8 @@ public enum WearablesManagerError: LocalizedError {
             return "Wearables SDK has not been configured. Call configure() first."
         case .sessionNotFound(let id):
             return "Session not found: \(id)"
+        case .navigationFailed(let reason):
+            return "Could not open the Meta AI app: \(reason)"
         }
     }
 }

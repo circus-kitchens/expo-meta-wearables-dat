@@ -1,8 +1,4 @@
-import type {
-  RegistrationState,
-  StreamSessionState,
-  StreamSessionError,
-} from "expo-meta-wearables-dat";
+import type { RegistrationState, StreamState, StreamError } from "expo-meta-wearables-dat";
 
 // =============================================================================
 // Types
@@ -70,11 +66,13 @@ export function registrationColor(state: RegistrationState): string {
   }
 }
 
-export function streamColor(state: StreamSessionState): string {
+export function streamColor(state: StreamState): string {
   switch (state) {
     case "streaming":
       return "#22c55e";
     case "starting":
+    // Android reports STARTED before frames flow; iOS reports waitingForDevice.
+    case "started":
     case "waitingForDevice":
       return "#f59e0b";
     case "stopping":
@@ -85,7 +83,7 @@ export function streamColor(state: StreamSessionState): string {
   }
 }
 
-export function formatError(error: StreamSessionError): string {
+export function formatError(error: StreamError): string {
   if ("deviceId" in error) {
     return `${error.type} (${error.deviceId})`;
   }

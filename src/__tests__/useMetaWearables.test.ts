@@ -20,9 +20,11 @@ jest.mock("../EMWDATModule", () => ({
   createSession: jest.fn(() => Promise.resolve("session-123")),
   startSession: jest.fn(() => Promise.resolve()),
   stopSession: jest.fn(() => Promise.resolve()),
-  addStreamToSession: jest.fn(() => Promise.resolve()),
-  removeStreamFromSession: jest.fn(() => Promise.resolve()),
+  addCameraToSession: jest.fn(() => Promise.resolve()),
+  removeCameraFromSession: jest.fn(() => Promise.resolve()),
   capturePhoto: jest.fn(() => Promise.resolve()),
+  openFirmwareUpdate: jest.fn(() => Promise.resolve()),
+  openDATGlassesAppUpdate: jest.fn(() => Promise.resolve()),
   enableMockDeviceKit: jest.fn(() => Promise.resolve()),
   disableMockDeviceKit: jest.fn(() => Promise.resolve()),
   isMockDeviceKitEnabled: jest.fn(() => Promise.resolve(false)),
@@ -31,6 +33,8 @@ jest.mock("../EMWDATModule", () => ({
   mockSetPermissionStatus: jest.fn(() => Promise.resolve()),
   mockSetPermissionRequestResult: jest.fn(() => Promise.resolve()),
   mockDeviceSetCameraFeedFromCamera: jest.fn(() => Promise.resolve()),
+  mockDeviceTap: jest.fn(() => Promise.resolve()),
+  mockDeviceTapAndHold: jest.fn(() => Promise.resolve()),
 }));
 
 const m = require("../EMWDATModule") as Record<string, jest.Mock>;
@@ -58,8 +62,8 @@ beforeEach(() => {
   m.createSession.mockResolvedValue("session-123");
   m.startSession.mockResolvedValue(undefined);
   m.stopSession.mockResolvedValue(undefined);
-  m.addStreamToSession.mockResolvedValue(undefined);
-  m.removeStreamFromSession.mockResolvedValue(undefined);
+  m.addCameraToSession.mockResolvedValue(undefined);
+  m.removeCameraFromSession.mockResolvedValue(undefined);
   m.capturePhoto.mockResolvedValue(undefined);
 });
 
@@ -285,21 +289,21 @@ describe("session-based streaming", () => {
     expect(m.createSession).toHaveBeenCalled();
   });
 
-  it("addStreamToSession checks permission then delegates", async () => {
+  it("addCameraToSession checks permission then delegates", async () => {
     m.checkPermissionStatus.mockResolvedValue("granted");
 
     const { result } = renderHook(() => useMetaWearables({ autoConfig: false }));
     await configureRegistered(result);
 
     await act(async () => {
-      await result.current.addStreamToSession("session-123", { resolution: "high" });
+      await result.current.addCameraToSession("session-123", { resolution: "high" });
     });
 
     expect(m.checkPermissionStatus).toHaveBeenCalledWith("camera");
-    expect(m.addStreamToSession).toHaveBeenCalledWith("session-123", { resolution: "high" });
+    expect(m.addCameraToSession).toHaveBeenCalledWith("session-123", { resolution: "high" });
   });
 
-  it("addStreamToSession requests permission if denied", async () => {
+  it("addCameraToSession requests permission if denied", async () => {
     m.checkPermissionStatus.mockResolvedValue("denied");
     m.requestPermission.mockResolvedValue("granted");
 
@@ -307,14 +311,36 @@ describe("session-based streaming", () => {
     await configureRegistered(result);
 
     await act(async () => {
-      await result.current.addStreamToSession("session-123");
+      await result.current.addCameraToSession("session-123");
     });
 
     expect(m.requestPermission).toHaveBeenCalledWith("camera");
-    expect(m.addStreamToSession).toHaveBeenCalled();
+    expect(m.addCameraToSession).toHaveBeenCalled();
   });
 
-  it("addStreamToSession throws if permission denied after request", async () => {
+  it("deprecated addStreamToSession alias still routes to the camera capability", async () => {
+    m.checkPermissionStatus.mockResolvedValue("granted");
+
+    const { result } = renderHook(() => useMetaWearables({ autoConfig: false }));
+
+    await act(async () => {
+      await result.current.addStreamToSession("session-legacy");
+    });
+
+    expect(m.addCameraToSession).toHaveBeenCalledWith("session-legacy", undefined);
+  });
+
+  it("deprecated removeStreamFromSession alias still routes to the camera capability", async () => {
+    const { result } = renderHook(() => useMetaWearables({ autoConfig: false }));
+
+    await act(async () => {
+      await result.current.removeStreamFromSession("session-legacy");
+    });
+
+    expect(m.removeCameraFromSession).toHaveBeenCalledWith("session-legacy");
+  });
+
+  it("addCameraToSession throws if permission denied after request", async () => {
     m.checkPermissionStatus.mockResolvedValue("denied");
     m.requestPermission.mockResolvedValue("denied");
 
@@ -322,11 +348,11 @@ describe("session-based streaming", () => {
     await configureRegistered(result);
 
     await act(async () => {
-      await expect(result.current.addStreamToSession("session-123")).rejects.toThrow(
+      await expect(result.current.addCameraToSession("session-123")).rejects.toThrow(
         "Camera permission required"
       );
     });
-    expect(m.addStreamToSession).not.toHaveBeenCalled();
+    expect(m.addCameraToSession).not.toHaveBeenCalled();
   });
 
   it("stopSession delegates to native", async () => {
@@ -504,6 +530,66 @@ describe("events", () => {
     expect(onStreamStateChange).toHaveBeenCalledWith("streaming");
   });
 
+  it("onCameraStateChange updates map and calls callback", async () => {
+    const onCameraStateChange = jest.fn();
+    const { result } = renderHook(() =>
+      useMetaWearables({ autoConfig: false, onCameraStateChange })
+    );
+    const listeners = getListeners();
+
+    await act(async () => {
+      listeners.onCameraStateChange({ sessionId: "s1", state: "started" });
+    });
+
+    expect(result.current.cameraStates).toEqual({ s1: "started" });
+    expect(onCameraStateChange).toHaveBeenCalledWith("s1", "started");
+  });
+
+  it("onDeviceStateChange records thermal level per device", async () => {
+    const onDeviceStateChange = jest.fn();
+    const { result } = renderHook(() =>
+      useMetaWearables({ autoConfig: false, onDeviceStateChange })
+    );
+    const listeners = getListeners();
+
+    await act(async () => {
+      listeners.onDeviceStateChange({ deviceId: "d1", thermalLevel: "severe" });
+    });
+
+    expect(result.current.thermalLevels).toEqual({ d1: "severe" });
+    expect(onDeviceStateChange).toHaveBeenCalledWith("d1", "severe");
+  });
+
+  it("onRegistrationError forwards to the callback", async () => {
+    const onRegistrationError = jest.fn();
+    renderHook(() => useMetaWearables({ autoConfig: false, onRegistrationError }));
+    const listeners = getListeners();
+
+    await act(async () => {
+      listeners.onRegistrationError({
+        error: "metaAINotInstalled",
+        message: "Meta AI app is not installed",
+      });
+    });
+
+    expect(onRegistrationError).toHaveBeenCalledWith(
+      "metaAINotInstalled",
+      "Meta AI app is not installed"
+    );
+  });
+
+  it("clears camera state when a session stops", async () => {
+    const { result } = renderHook(() => useMetaWearables({ autoConfig: false }));
+    const listeners = getListeners();
+
+    await act(async () => {
+      listeners.onCameraStateChange({ sessionId: "s1", state: "started" });
+      listeners.onDeviceSessionStateChange({ sessionId: "s1", state: "stopped" });
+    });
+
+    expect(result.current.cameraStates).toEqual({});
+  });
+
   it("cleans up subscriptions on unmount", () => {
     const removeFns: jest.Mock[] = [];
     m.addListener.mockImplementation(() => {
@@ -514,10 +600,11 @@ describe("events", () => {
 
     const { unmount } = renderHook(() => useMetaWearables({ autoConfig: false }));
 
-    // 12 events: registration, devices, linkState, streamState, videoFrame,
+    // 15 events: registration, devices, linkState, streamState, videoFrame,
     // photoCaptured, streamError, permissionStatus, compatibility,
-    // deviceSessionState, deviceSessionError, capabilityState
-    expect(removeFns.length).toBe(12);
+    // deviceSessionState, deviceSessionError, capabilityState, cameraState,
+    // deviceState, registrationError
+    expect(removeFns.length).toBe(15);
 
     unmount();
 

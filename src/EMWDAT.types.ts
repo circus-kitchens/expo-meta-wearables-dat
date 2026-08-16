@@ -12,8 +12,15 @@ export type LogLevel = "debug" | "info" | "warn" | "error" | "none";
 
 /**
  * Registration state flow: unavailable → available → registering → registered
+ *
+ * `unregistering` is Android-only — iOS has no such state.
  */
-export type RegistrationState = "unavailable" | "available" | "registering" | "registered";
+export type RegistrationState =
+  | "unavailable"
+  | "available"
+  | "registering"
+  | "registered"
+  | "unregistering";
 
 // =============================================================================
 // PERMISSIONS
@@ -43,6 +50,8 @@ export type DeviceType =
   | "oakleyMetaVanguard"
   | "metaRayBanDisplay"
   | "rayBanMetaOptics"
+  /** Added in SDK 0.8. */
+  | "metaGlasses"
   | "unknown";
 
 export interface Device {
@@ -51,6 +60,26 @@ export interface Device {
   linkState: LinkState;
   deviceType: DeviceType;
   compatibility: Compatibility;
+  /** Whether the device can render Display content. Added in SDK 0.7. */
+  supportsDisplay: boolean;
+}
+
+/**
+ * Per-device thermal state, reported without needing an active session (SDK 0.7+).
+ */
+export type ThermalLevel =
+  | "unknown"
+  | "none"
+  | "light"
+  | "moderate"
+  | "severe"
+  | "critical"
+  | "emergency"
+  | "shutdown";
+
+export interface DeviceState {
+  deviceId: DeviceIdentifier;
+  thermalLevel: ThermalLevel;
 }
 
 // =============================================================================
@@ -61,9 +90,10 @@ export type StreamingResolution = "high" | "medium" | "low";
 
 export type VideoCodec = "raw" | "hvc1";
 
-export interface StreamSessionConfig {
+export interface StreamConfiguration {
   videoCodec: VideoCodec;
   resolution: StreamingResolution;
+  /** Accepted values: 2, 7, 15, 24, 30. */
   frameRate: number;
   /** Target a specific device by identifier. When omitted, auto-selects a connected device. */
   deviceId?: DeviceIdentifier;
@@ -73,23 +103,40 @@ export interface StreamSessionConfig {
    * Default: false.
    */
   compressVideo?: boolean;
-  /**
-   * Whether to skip launching the native app on the device when starting the stream.
-   * iOS only. Default: false.
-   */
-  skipAppLaunch?: boolean;
 }
 
 /**
- * Stream session state flow: stopped → waitingForDevice → starting → streaming/paused → stopping → stopped
+ * @deprecated Renamed to {@link StreamConfiguration} to match DAT SDK 0.7+.
+ * The `skipAppLaunch` option was removed from the SDK and is now ignored.
  */
-export type StreamSessionState =
+export type StreamSessionConfig = StreamConfiguration;
+
+/**
+ * Camera stream state.
+ *
+ * iOS: `stopped → waitingForDevice → starting → streaming → paused → stopping → stopped`
+ * Android: `stopped → starting → started → streaming → paused → stopping → stopped → closed`
+ *
+ * `waitingForDevice` is iOS-only; `started` and `closed` are Android-only.
+ */
+export type StreamState =
   | "stopping"
   | "stopped"
   | "waitingForDevice"
   | "starting"
+  | "started"
   | "streaming"
-  | "paused";
+  | "paused"
+  | "closed";
+
+/** @deprecated Renamed to {@link StreamState} to match DAT SDK 0.7+. */
+export type StreamSessionState = StreamState;
+
+/**
+ * Lifecycle of the consolidated `Camera` capability introduced in DAT SDK 0.9.
+ * The camera owns the hardware resource; stopping it cascades to its stream.
+ */
+export type CameraState = "starting" | "started" | "stopping" | "stopped";
 
 /**
  * Metadata sent over the bridge for each video frame.
@@ -101,6 +148,11 @@ export interface VideoFrameMetadata {
   height: number;
   /** Whether this frame contains compressed HEVC data (true) or decoded pixel data (false). */
   isCompressed?: boolean;
+  /**
+   * Whether this frame carries codec configuration (VPS/SPS/PPS) rather than displayable
+   * video. Only meaningful when `isCompressed` is true. Added in SDK 0.7.
+   */
+  isCodecConfig?: boolean;
 }
 
 // =============================================================================
@@ -136,6 +188,9 @@ export type DeviceSessionState =
 
 /**
  * Errors that can occur during DeviceSession operations.
+ *
+ * Thermal, battery, peak-power, glasses-app-update and DWA cases were added in SDK 0.7–0.9.
+ * `capabilityDenied`, `deviceDisconnected` and `sessionEndedByDevice` are Android-only.
  */
 export type DeviceSessionErrorCode =
   | "noEligibleDevice"
@@ -144,6 +199,15 @@ export type DeviceSessionErrorCode =
   | "sessionIdle"
   | "capabilityAlreadyActive"
   | "capabilityNotFound"
+  | "capabilityDenied"
+  | "deviceDisconnected"
+  | "sessionEndedByDevice"
+  | "thermalCritical"
+  | "thermalEmergency"
+  | "peakPowerShutdown"
+  | "batteryCritical"
+  | "datAppOnTheGlassesUpdateRequired"
+  | "dwaUnavailable"
   | "unexpectedError";
 
 /**
@@ -170,6 +234,16 @@ export interface MockDeviceKitConfig {
  */
 export type CameraFacing = "front" | "back";
 
+/**
+ * Glasses models MockDeviceKit can simulate. Added in SDK 0.8, replacing `pairRaybanMeta()`.
+ */
+export type GlassesModel =
+  | "rayBanMeta"
+  | "oakleyMetaHSTN"
+  | "oakleyMetaVanguard"
+  | "rayBanMetaOptics"
+  | "metaGlasses";
+
 // =============================================================================
 // ERRORS
 // =============================================================================
@@ -181,13 +255,26 @@ export type RegistrationErrorCode =
   | "configurationInvalid"
   | "metaAINotInstalled"
   | "networkUnavailable"
+  /** Added in SDK 0.8. */
+  | "timeout"
+  /** Android-only cases surfaced via `Wearables.registrationErrorStream`. */
+  | "alreadyUnregistered"
+  | "failedToRegister"
+  | "failedToUnregister"
   | "unknown";
 
 export type UnregistrationErrorCode =
   | "alreadyUnregistered"
   | "configurationInvalid"
   | "metaAINotInstalled"
+  /** Added in SDK 0.8. */
+  | "timeout"
   | "unknown";
+
+/**
+ * Errors from `openFirmwareUpdate()` / `openDATGlassesAppUpdate()`. Added in SDK 0.7.
+ */
+export type NavigationErrorCode = "metaAINotInstalled" | "notRegistered";
 
 export type PermissionErrorCode =
   | "noDevice"
@@ -200,18 +287,42 @@ export type PermissionErrorCode =
 
 export type WearablesHandleURLErrorCode = "registrationError" | "unregistrationError";
 
-/** Discriminated union — errors with associated values carry extra fields. */
-export type StreamSessionError =
-  | { type: "internalError" }
-  | { type: "deviceNotFound"; deviceId: DeviceIdentifier }
-  | { type: "deviceNotConnected"; deviceId: DeviceIdentifier }
-  | { type: "timeout" }
-  | { type: "videoStreamingError" }
-  | { type: "permissionDenied" }
-  | { type: "hingesClosed" }
-  | { type: "thermalCritical" };
+/**
+ * Discriminated union — errors with associated values carry extra fields.
+ *
+ * Each payload also carries the originating `sessionId` and the SDK's own human-readable
+ * `message`. iOS emits `internalError`, `deviceNotFound`, `deviceNotConnected`,
+ * `videoStreamingError`, `thermalCritical`, `thermalEmergency`, `peakPowerShutdown`,
+ * `batteryCritical` and `photoCaptureFailed`; Android emits `streamError`,
+ * `criticalStreamError`, `thermalHot`, `batteryLow` and `peakPowerLimit`. Both platforms
+ * emit `timeout`, `permissionDenied` and `hingesClosed`.
+ */
+export type StreamError =
+  | { type: "internalError"; sessionId?: string; message?: string }
+  | { type: "deviceNotFound"; deviceId: DeviceIdentifier; sessionId?: string; message?: string }
+  | { type: "deviceNotConnected"; deviceId: DeviceIdentifier; sessionId?: string; message?: string }
+  | { type: "timeout"; sessionId?: string; message?: string }
+  | { type: "videoStreamingError"; sessionId?: string; message?: string }
+  | { type: "permissionDenied"; sessionId?: string; message?: string }
+  | { type: "hingesClosed"; sessionId?: string; message?: string }
+  | { type: "thermalCritical"; sessionId?: string; message?: string }
+  | { type: "thermalEmergency"; sessionId?: string; message?: string }
+  | { type: "peakPowerShutdown"; sessionId?: string; message?: string }
+  | { type: "batteryCritical"; sessionId?: string; message?: string }
+  | { type: "photoCaptureFailed"; sessionId?: string; message?: string }
+  | { type: "streamError"; sessionId?: string; message?: string }
+  | { type: "criticalStreamError"; sessionId?: string; message?: string }
+  | { type: "thermalHot"; sessionId?: string; message?: string }
+  | { type: "batteryLow"; sessionId?: string; message?: string }
+  | { type: "peakPowerLimit"; sessionId?: string; message?: string };
 
-export type StreamSessionErrorCode = StreamSessionError["type"];
+export type StreamErrorCode = StreamError["type"];
+
+/** @deprecated Renamed to {@link StreamError} to match DAT SDK 0.7+. */
+export type StreamSessionError = StreamError;
+
+/** @deprecated Renamed to {@link StreamErrorCode} to match DAT SDK 0.7+. */
+export type StreamSessionErrorCode = StreamErrorCode;
 
 export type CaptureError =
   | "deviceDisconnected"
@@ -237,10 +348,10 @@ export type EMWDATModuleEvents = {
   onRegistrationStateChange: (payload: { state: RegistrationState }) => void;
   onDevicesChange: (payload: { devices: Device[] }) => void;
   onLinkStateChange: (payload: { deviceId: DeviceIdentifier; linkState: LinkState }) => void;
-  onStreamStateChange: (payload: { state: StreamSessionState }) => void;
+  onStreamStateChange: (payload: { sessionId?: string; state: StreamState }) => void;
   onVideoFrame: (payload: VideoFrameMetadata) => void;
   onPhotoCaptured: (payload: PhotoData) => void;
-  onStreamError: (payload: StreamSessionError) => void;
+  onStreamError: (payload: StreamError) => void;
   onPermissionStatusChange: (payload: { permission: Permission; status: PermissionStatus }) => void;
   onCompatibilityChange: (payload: {
     deviceId: DeviceIdentifier;
@@ -253,6 +364,15 @@ export type EMWDATModuleEvents = {
     message?: string;
   }) => void;
   onCapabilityStateChange: (payload: { sessionId: string; state: CapabilityState }) => void;
+  /** Lifecycle of the consolidated `Camera` capability (SDK 0.9+). */
+  onCameraStateChange: (payload: { sessionId: string; state: CameraState }) => void;
+  /** Per-device health, including thermal level (SDK 0.7+). */
+  onDeviceStateChange: (payload: DeviceState) => void;
+  /**
+   * Registration failures, delivered out-of-band from `RegistrationState` (SDK 0.7+).
+   * Android only — on iOS registration errors are thrown by `startRegistration()`.
+   */
+  onRegistrationError: (payload: { error: RegistrationErrorCode; message?: string }) => void;
 };
 
 export type EMWDATEventName = keyof EMWDATModuleEvents;
@@ -265,10 +385,10 @@ export interface MetaWearablesCallbacks {
   onRegistrationStateChange?: (state: RegistrationState) => void;
   onDevicesChange?: (devices: Device[]) => void;
   onLinkStateChange?: (deviceId: DeviceIdentifier, linkState: LinkState) => void;
-  onStreamStateChange?: (state: StreamSessionState) => void;
+  onStreamStateChange?: (state: StreamState) => void;
   onVideoFrame?: (metadata: VideoFrameMetadata) => void;
   onPhotoCaptured?: (photo: PhotoData) => void;
-  onStreamError?: (error: StreamSessionError) => void;
+  onStreamError?: (error: StreamError) => void;
   onPermissionStatusChange?: (permission: Permission, status: PermissionStatus) => void;
   onCompatibilityChange?: (deviceId: DeviceIdentifier, compatibility: Compatibility) => void;
   onDeviceSessionStateChange?: (sessionId: string, state: DeviceSessionState) => void;
@@ -278,6 +398,9 @@ export interface MetaWearablesCallbacks {
     message?: string
   ) => void;
   onCapabilityStateChange?: (sessionId: string, state: CapabilityState) => void;
+  onCameraStateChange?: (sessionId: string, state: CameraState) => void;
+  onDeviceStateChange?: (deviceId: DeviceIdentifier, thermalLevel: ThermalLevel) => void;
+  onRegistrationError?: (error: RegistrationErrorCode, message?: string) => void;
 }
 
 // =============================================================================
@@ -302,7 +425,10 @@ export interface UseMetaWearablesReturn {
   deviceSessionStates: Record<string, DeviceSessionState>;
   deviceSessionErrors: Record<string, { error: DeviceSessionErrorCode; message?: string }>;
   capabilityStates: Record<string, CapabilityState>;
-  streamState: StreamSessionState;
+  cameraStates: Record<string, CameraState>;
+  streamState: StreamState;
+  /** Latest thermal level per device, keyed by device identifier. */
+  thermalLevels: Record<DeviceIdentifier, ThermalLevel>;
 
   // Actions — configuration
   configure: () => Promise<void>;
@@ -324,15 +450,23 @@ export interface UseMetaWearablesReturn {
   createSession: (deviceId?: DeviceIdentifier) => Promise<string>;
   startSession: (sessionId: string) => Promise<void>;
   stopSession: (sessionId: string) => Promise<void>;
-  addStreamToSession: (sessionId: string, config?: Partial<StreamSessionConfig>) => Promise<void>;
+  addCameraToSession: (sessionId: string, config?: Partial<StreamConfiguration>) => Promise<void>;
+  removeCameraFromSession: (sessionId: string) => Promise<void>;
+  /** @deprecated Use {@link addCameraToSession} — the SDK consolidated Stream under Camera in 0.9. */
+  addStreamToSession: (sessionId: string, config?: Partial<StreamConfiguration>) => Promise<void>;
+  /** @deprecated Use {@link removeCameraFromSession}. */
   removeStreamFromSession: (sessionId: string) => Promise<void>;
   capturePhoto: (format?: PhotoCaptureFormat) => Promise<void>;
+
+  // Actions — Meta AI navigation
+  openFirmwareUpdate: () => Promise<void>;
+  openDATGlassesAppUpdate: () => Promise<void>;
 
   // Actions — mock device kit
   enableMockDeviceKit: (config?: MockDeviceKitConfig) => Promise<void>;
   disableMockDeviceKit: () => Promise<void>;
   isMockDeviceKitEnabled: () => Promise<boolean>;
-  pairMockDevice: () => Promise<string>;
+  pairMockDevice: (model?: GlassesModel) => Promise<string>;
   unpairMockDevice: (deviceId: string) => Promise<void>;
   mockSetPermissionStatus: (permission: Permission, status: PermissionStatus) => Promise<void>;
   mockSetPermissionRequestResult: (
@@ -340,6 +474,8 @@ export interface UseMetaWearablesReturn {
     result: PermissionStatus
   ) => Promise<void>;
   mockDeviceSetCameraFeedFromCamera: (id: string, facing: CameraFacing) => Promise<void>;
+  mockDeviceTap: (id: string) => Promise<void>;
+  mockDeviceTapAndHold: (id: string) => Promise<void>;
 }
 
 // =============================================================================
@@ -367,6 +503,15 @@ export interface EMWDATPluginProps {
   clientToken?: string;
   /** Custom NSBluetoothAlwaysUsageDescription */
   bluetoothUsageDescription?: string;
+  /**
+   * Custom NSLocalNetworkUsageDescription. Wi-Fi transport is used for high-bandwidth
+   * camera streaming; without local network access the integration falls back to Bluetooth LE.
+   */
+  localNetworkUsageDescription?: string;
   /** GitHub token for accessing Meta Wearables Maven packages. Falls back to GITHUB_TOKEN env var. */
   githubToken?: string;
+  /** Opt out of DAT SDK crash reporting (SDK 0.9+). Default: false. */
+  crashReportingOptOut?: boolean;
+  /** Opt out of DAT SDK analytics/telemetry. Default: false. */
+  analyticsOptOut?: boolean;
 }

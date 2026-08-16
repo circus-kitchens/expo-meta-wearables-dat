@@ -42,7 +42,10 @@ class EMWDATModule : Module() {
             "onCompatibilityChange",
             "onDeviceSessionStateChange",
             "onDeviceSessionError",
-            "onCapabilityStateChange"
+            "onCapabilityStateChange",
+            "onCameraStateChange",
+            "onDeviceStateChange",
+            "onRegistrationError"
         )
 
         OnCreate {
@@ -52,13 +55,13 @@ class EMWDATModule : Module() {
             }
             WearablesManager.setEventEmitter(emitter)
             WearablesManager.setScope(moduleScope)
-            StreamSessionManager.setEventEmitter(emitter)
-            StreamSessionManager.setScope(moduleScope)
+            CameraManager.setEventEmitter(emitter)
+            CameraManager.setScope(moduleScope)
         }
 
         OnDestroy {
             logger.info("Module", "Module destroyed")
-            StreamSessionManager.destroy()
+            CameraManager.destroy()
             WearablesManager.cleanup()
             moduleScope.cancel()
         }
@@ -170,12 +173,14 @@ class EMWDATModule : Module() {
             WearablesManager.stopSession(sessionId)
         }
 
-        AsyncFunction("addStreamToSession") { sessionId: String, config: Map<String, Any> ->
-            StreamSessionManager.addStreamToSession(sessionId, config)
+        // MARK: - Camera Capability
+
+        AsyncFunction("addCameraToSession") { sessionId: String, config: Map<String, Any> ->
+            CameraManager.addCameraToSession(sessionId, config)
         }
 
-        AsyncFunction("removeStreamFromSession") { sessionId: String ->
-            StreamSessionManager.removeStreamFromSession(sessionId)
+        AsyncFunction("removeCameraFromSession") { sessionId: String ->
+            CameraManager.removeCameraFromSession(sessionId)
         }
 
         // MARK: - Photo Capture
@@ -184,9 +189,27 @@ class EMWDATModule : Module() {
             val context = appContext.reactContext?.applicationContext
                 ?: throw Exception("Application context not available")
             runBlocking {
-                StreamSessionManager.capturePhoto(context, format)
+                CameraManager.capturePhoto(context, format)
             }
             null
+        }
+
+        // MARK: - Meta AI Navigation
+
+        AsyncFunction("openFirmwareUpdate") {
+            val activity = appContext.currentActivity
+                ?: throw Exception("Current activity not available")
+            WearablesManager.openFirmwareUpdate(activity)
+        }
+
+        AsyncFunction("openDATGlassesAppUpdate") {
+            val activity = appContext.currentActivity
+                ?: throw Exception("Current activity not available")
+            WearablesManager.openDATGlassesAppUpdate(activity)
+        }
+
+        AsyncFunction("isDevMode") {
+            WearablesManager.isDevMode()
         }
 
         // MARK: - Mock Device Kit (DEBUG only)
@@ -214,11 +237,11 @@ class EMWDATModule : Module() {
             MockDeviceManager.isMockDeviceKitEnabled(context)
         }
 
-        AsyncFunction("pairMockDevice") {
+        AsyncFunction("pairMockDevice") { model: String? ->
             if (!isDebug) throw Exception("Mock devices are only available in debug builds")
             val context = appContext.reactContext?.applicationContext
                 ?: throw Exception("Application context not available")
-            MockDeviceManager.pairMockDevice(context)
+            MockDeviceManager.pairMockDevice(context, model)
         }
 
         AsyncFunction("unpairMockDevice") { deviceId: String ->
@@ -276,6 +299,16 @@ class EMWDATModule : Module() {
         AsyncFunction("mockDeviceSetCameraFeedFromCamera") { id: String, facing: String ->
             if (!isDebug) throw Exception("Mock devices are only available in debug builds")
             MockDeviceManager.setCameraFeedFromCamera(id, facing)
+        }
+
+        AsyncFunction("mockDeviceTap") { id: String ->
+            if (!isDebug) throw Exception("Mock devices are only available in debug builds")
+            MockDeviceManager.tap(id)
+        }
+
+        AsyncFunction("mockDeviceTapAndHold") { id: String ->
+            if (!isDebug) throw Exception("Mock devices are only available in debug builds")
+            MockDeviceManager.tapAndHold(id)
         }
 
         AsyncFunction("mockSetPermissionStatus") { permission: String, status: String ->

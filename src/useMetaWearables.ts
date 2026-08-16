@@ -2,26 +2,29 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type {
   CameraFacing,
+  CameraState,
   CapabilityState,
   Compatibility,
   Device,
   DeviceIdentifier,
   DeviceSessionErrorCode,
   DeviceSessionState,
+  GlassesModel,
   LogLevel,
   MockDeviceKitConfig,
   Permission,
   PermissionStatus,
   PhotoCaptureFormat,
   RegistrationState,
-  StreamSessionConfig,
-  StreamSessionState,
+  StreamConfiguration,
+  StreamState,
+  ThermalLevel,
   UseMetaWearablesOptions,
   UseMetaWearablesReturn,
 } from "./EMWDAT.types";
 import {
   addListener,
-  addStreamToSession as nativeAddStreamToSession,
+  addCameraToSession as nativeAddCameraToSession,
   capturePhoto as nativeCapturePhoto,
   checkPermissionStatus as nativeCheckPermissionStatus,
   configure as nativeConfigure,
@@ -33,10 +36,14 @@ import {
   getRegistrationStateAsync as nativeGetRegistrationStateAsync,
   isMockDeviceKitEnabled as nativeIsMockDeviceKitEnabled,
   mockDeviceSetCameraFeedFromCamera as nativeMockDeviceSetCameraFeedFromCamera,
+  mockDeviceTap as nativeMockDeviceTap,
+  mockDeviceTapAndHold as nativeMockDeviceTapAndHold,
   mockSetPermissionRequestResult as nativeMockSetPermissionRequestResult,
   mockSetPermissionStatus as nativeMockSetPermissionStatus,
+  openDATGlassesAppUpdate as nativeOpenDATGlassesAppUpdate,
+  openFirmwareUpdate as nativeOpenFirmwareUpdate,
   pairMockDevice as nativePairMockDevice,
-  removeStreamFromSession as nativeRemoveStreamFromSession,
+  removeCameraFromSession as nativeRemoveCameraFromSession,
   requestPermission as nativeRequestPermission,
   setLogLevel as nativeSetLogLevel,
   startRegistration as nativeStartRegistration,
@@ -100,7 +107,9 @@ export function useMetaWearables(options: UseMetaWearablesOptions = {}): UseMeta
     Record<string, { error: DeviceSessionErrorCode; message?: string }>
   >({});
   const [capabilityStates, setCapabilityStates] = useState<Record<string, CapabilityState>>({});
-  const [streamState, setStreamState] = useState<StreamSessionState>("stopped");
+  const [cameraStates, setCameraStates] = useState<Record<string, CameraState>>({});
+  const [streamState, setStreamState] = useState<StreamState>("stopped");
+  const [thermalLevels, setThermalLevels] = useState<Record<DeviceIdentifier, ThermalLevel>>({});
 
   // Sync helpers — update both ref and state
   const syncIsConfigured = useCallback((v: boolean) => {
@@ -142,6 +151,7 @@ export function useMetaWearables(options: UseMetaWearablesOptions = {}): UseMeta
           setDeviceSessionStates({});
           setDeviceSessionErrors({});
           setCapabilityStates({});
+          setCameraStates({});
         }
       }),
 
@@ -213,6 +223,11 @@ export function useMetaWearables(options: UseMetaWearablesOptions = {}): UseMeta
             delete next[e.sessionId];
             return next;
           });
+          setCameraStates((prev) => {
+            const next = { ...prev };
+            delete next[e.sessionId];
+            return next;
+          });
         }
       }),
 
@@ -230,6 +245,26 @@ export function useMetaWearables(options: UseMetaWearablesOptions = {}): UseMeta
           [e.sessionId]: e.state,
         }));
         callbacksRef.current.onCapabilityStateChange?.(e.sessionId, e.state);
+      }),
+
+      addListener("onCameraStateChange", (e) => {
+        setCameraStates((prev) => ({
+          ...prev,
+          [e.sessionId]: e.state,
+        }));
+        callbacksRef.current.onCameraStateChange?.(e.sessionId, e.state);
+      }),
+
+      addListener("onDeviceStateChange", (e) => {
+        setThermalLevels((prev) => ({
+          ...prev,
+          [e.deviceId]: e.thermalLevel,
+        }));
+        callbacksRef.current.onDeviceStateChange?.(e.deviceId, e.thermalLevel);
+      }),
+
+      addListener("onRegistrationError", (e) => {
+        callbacksRef.current.onRegistrationError?.(e.error, e.message);
       }),
     ];
 
@@ -365,9 +400,9 @@ export function useMetaWearables(options: UseMetaWearablesOptions = {}): UseMeta
     await nativeStopSession(sessionId);
   }, []);
 
-  const addStreamToSession = useCallback(
-    async (sessionId: string, config?: Partial<StreamSessionConfig>): Promise<void> => {
-      // Verify camera permission before adding stream
+  const addCameraToSession = useCallback(
+    async (sessionId: string, config?: Partial<StreamConfiguration>): Promise<void> => {
+      // Verify camera permission before attaching the camera
       const status = await nativeCheckPermissionStatus("camera");
       if (status !== "granted") {
         const requested = await nativeRequestPermission("camera");
@@ -378,17 +413,29 @@ export function useMetaWearables(options: UseMetaWearablesOptions = {}): UseMeta
       } else {
         syncPermissionStatus("granted");
       }
-      await nativeAddStreamToSession(sessionId, config);
+      await nativeAddCameraToSession(sessionId, config);
     },
     [syncPermissionStatus]
   );
 
-  const removeStreamFromSession = useCallback(async (sessionId: string): Promise<void> => {
-    await nativeRemoveStreamFromSession(sessionId);
+  const removeCameraFromSession = useCallback(async (sessionId: string): Promise<void> => {
+    await nativeRemoveCameraFromSession(sessionId);
   }, []);
 
   const capturePhoto = useCallback(async (format?: PhotoCaptureFormat) => {
     await nativeCapturePhoto(format);
+  }, []);
+
+  // ---------------------------------------------------------------------------
+  // Meta AI navigation
+  // ---------------------------------------------------------------------------
+
+  const openFirmwareUpdate = useCallback(async (): Promise<void> => {
+    await nativeOpenFirmwareUpdate();
+  }, []);
+
+  const openDATGlassesAppUpdate = useCallback(async (): Promise<void> => {
+    await nativeOpenDATGlassesAppUpdate();
   }, []);
 
   // ---------------------------------------------------------------------------
@@ -407,8 +454,8 @@ export function useMetaWearables(options: UseMetaWearablesOptions = {}): UseMeta
     return nativeIsMockDeviceKitEnabled();
   }, []);
 
-  const pairMockDevice = useCallback(async (): Promise<string> => {
-    return nativePairMockDevice();
+  const pairMockDevice = useCallback(async (model?: GlassesModel): Promise<string> => {
+    return nativePairMockDevice(model);
   }, []);
 
   const unpairMockDevice = useCallback(async (deviceId: string): Promise<void> => {
@@ -436,6 +483,14 @@ export function useMetaWearables(options: UseMetaWearablesOptions = {}): UseMeta
     []
   );
 
+  const mockDeviceTap = useCallback(async (id: string): Promise<void> => {
+    await nativeMockDeviceTap(id);
+  }, []);
+
+  const mockDeviceTapAndHold = useCallback(async (id: string): Promise<void> => {
+    await nativeMockDeviceTapAndHold(id);
+  }, []);
+
   // ---------------------------------------------------------------------------
   // Return
   // ---------------------------------------------------------------------------
@@ -451,7 +506,9 @@ export function useMetaWearables(options: UseMetaWearablesOptions = {}): UseMeta
     deviceSessionStates,
     deviceSessionErrors,
     capabilityStates,
+    cameraStates,
     streamState,
+    thermalLevels,
 
     // Actions — configuration
     configure,
@@ -473,9 +530,16 @@ export function useMetaWearables(options: UseMetaWearablesOptions = {}): UseMeta
     createSession,
     startSession,
     stopSession,
-    addStreamToSession,
-    removeStreamFromSession,
+    addCameraToSession,
+    removeCameraFromSession,
+    // Deprecated aliases kept so existing callers keep working after the SDK 0.9 rename.
+    addStreamToSession: addCameraToSession,
+    removeStreamFromSession: removeCameraFromSession,
     capturePhoto,
+
+    // Actions — Meta AI navigation
+    openFirmwareUpdate,
+    openDATGlassesAppUpdate,
 
     // Actions — mock device kit
     enableMockDeviceKit,
@@ -486,5 +550,7 @@ export function useMetaWearables(options: UseMetaWearablesOptions = {}): UseMeta
     mockSetPermissionStatus: mockSetPermissionStatusAction,
     mockSetPermissionRequestResult: mockSetPermissionRequestResultAction,
     mockDeviceSetCameraFeedFromCamera: mockDeviceSetCameraFeedFromCameraAction,
+    mockDeviceTap,
+    mockDeviceTapAndHold,
   };
 }

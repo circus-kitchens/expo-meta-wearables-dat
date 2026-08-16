@@ -24,9 +24,15 @@ export {
   createSession,
   startSession,
   stopSession,
+  addCameraToSession,
+  removeCameraFromSession,
   addStreamToSession,
   removeStreamFromSession,
   capturePhoto,
+  // Meta AI navigation
+  openFirmwareUpdate,
+  openDATGlassesAppUpdate,
+  isDevMode,
   // Mock device kit
   enableMockDeviceKit,
   disableMockDeviceKit,
@@ -43,6 +49,8 @@ export {
   mockDeviceSetCameraFeed,
   mockDeviceSetCapturedImage,
   mockDeviceSetCameraFeedFromCamera,
+  mockDeviceTap,
+  mockDeviceTapAndHold,
   mockSetPermissionStatus,
   mockSetPermissionRequestResult,
 } from "./EMWDATModule";

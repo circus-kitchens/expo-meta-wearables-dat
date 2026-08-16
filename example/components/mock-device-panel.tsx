@@ -1,22 +1,25 @@
 import { Feather } from "@expo/vector-icons";
 import { getDocumentAsync } from "expo-document-picker";
 import {
-  createMockDevice,
-  removeMockDevice,
   getMockDevices,
-  mockDevicePowerOn,
-  mockDevicePowerOff,
-  mockDeviceDon,
   mockDeviceDoff,
+  mockDeviceDon,
   mockDeviceFold,
-  mockDeviceUnfold,
+  mockDevicePowerOff,
+  mockDevicePowerOn,
   mockDeviceSetCameraFeed,
   mockDeviceSetCapturedImage,
+  mockDeviceTap,
+  mockDeviceTapAndHold,
+  mockDeviceUnfold,
+  pairMockDevice,
+  unpairMockDevice,
 } from "expo-meta-wearables-dat";
+import type { GlassesModel } from "expo-meta-wearables-dat";
 import { useCallback, useState } from "react";
 import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 
-import { Btn, Section } from "./ui";
+import { Btn, OptionRow, Section } from "./ui";
 
 interface MockDeviceInfo {
   id: string;
@@ -27,8 +30,18 @@ interface MockDeviceInfo {
   capturedImageSet: boolean;
 }
 
+/** Every model MockDeviceKit can simulate since DAT SDK 0.8. */
+const GLASSES_MODELS: { label: string; value: GlassesModel }[] = [
+  { label: "Ray-Ban", value: "rayBanMeta" },
+  { label: "HSTN", value: "oakleyMetaHSTN" },
+  { label: "Vanguard", value: "oakleyMetaVanguard" },
+  { label: "Optics", value: "rayBanMetaOptics" },
+  { label: "Meta", value: "metaGlasses" },
+];
+
 export function MockDevicePanel() {
   const [devices, setDevices] = useState<MockDeviceInfo[]>([]);
+  const [model, setModel] = useState<GlassesModel>("rayBanMeta");
 
   const safe = (fn: () => Promise<unknown> | unknown) => async () => {
     try {
@@ -39,7 +52,7 @@ export function MockDevicePanel() {
   };
 
   const handleCreate = useCallback(async () => {
-    const id = await createMockDevice();
+    const id = await pairMockDevice(model);
     setDevices((prev) => [
       ...prev,
       {
@@ -51,10 +64,10 @@ export function MockDevicePanel() {
         capturedImageSet: false,
       },
     ]);
-  }, []);
+  }, [model]);
 
   const handleRemove = useCallback(async (id: string) => {
-    await removeMockDevice(id);
+    await unpairMockDevice(id);
     setDevices((prev) => prev.filter((d) => d.id !== id));
   }, []);
 
@@ -131,7 +144,12 @@ export function MockDevicePanel() {
         </Pressable>
       }
     >
-      <Btn label="Create Mock Device" onPress={safe(handleCreate)} />
+      <OptionRow
+        options={GLASSES_MODELS}
+        selected={model}
+        onSelect={(value) => setModel(value as GlassesModel)}
+      />
+      <Btn label="Pair Mock Glasses" onPress={safe(handleCreate)} />
 
       {devices.map((device) => (
         <View key={device.id} style={styles.deviceCard}>
@@ -172,11 +190,23 @@ export function MockDevicePanel() {
               onPress={safe(() => handleSetCapturedImage(device.id))}
             />
           </View>
+
+          {/* Captouch simulation — a tap pauses/resumes the stream, tap-and-hold stops it. */}
+          <View style={styles.toggleRow}>
+            <ToggleChip label="Tap" active={false} onPress={safe(() => mockDeviceTap(device.id))} />
+            <ToggleChip
+              label="Tap & Hold"
+              active={false}
+              onPress={safe(() => mockDeviceTapAndHold(device.id))}
+            />
+          </View>
         </View>
       ))}
 
       {devices.length === 0 && (
-        <Text style={styles.hint}>No mock devices. Tap "Create" to simulate a Ray-Ban Meta.</Text>
+        <Text style={styles.hint}>
+          No mock devices. Pick a model and tap "Pair Mock Glasses" to simulate one.
+        </Text>
       )}
     </Section>
   );
