@@ -17,9 +17,18 @@ type EMWDATPluginProps = {
   clientToken?: string;
   /** Custom NSBluetoothAlwaysUsageDescription text */
   bluetoothUsageDescription?: string;
+  /** Custom NSLocalNetworkUsageDescription text (Wi-Fi transport for camera streaming). */
+  localNetworkUsageDescription?: string;
   /** GitHub token for accessing Meta Wearables Maven packages. Falls back to GITHUB_TOKEN env var. */
   githubToken?: string;
+  /** Opt out of DAT SDK crash reporting (SDK 0.9+). Default: false. */
+  crashReportingOptOut?: boolean;
+  /** Opt out of DAT SDK analytics/telemetry. Default: false. */
+  analyticsOptOut?: boolean;
 };
+
+/** iOS deployment target required by Meta Wearables DAT SDK 0.9 (bumped from 15.2 in 0.9.0). */
+const IOS_DEPLOYMENT_TARGET = "17.2";
 
 function addUniqueStringToArray(plist: Record<string, any>, key: string, value: string): void {
   const arr: string[] = plist[key] ?? [];
@@ -43,14 +52,17 @@ const withEMWDAT: ConfigPlugin<EMWDATPluginProps> = (config, props) => {
   const metaAppId = props.metaAppId ?? "";
   const bluetoothDescription =
     props.bluetoothUsageDescription ?? "This app uses Bluetooth to connect to Meta Wearables.";
+  const localNetworkDescription =
+    props.localNetworkUsageDescription ??
+    "This lets your phone find and connect to your glasses over Wi-Fi.";
 
   // =========================================================================
   // iOS Configuration
   // =========================================================================
 
-  // Set iOS deployment target to 16.0 (required by Meta Wearables DAT SDK)
+  // Set iOS deployment target (required by Meta Wearables DAT SDK)
   config = withPodfileProperties(config, (config) => {
-    config.modResults["ios.deploymentTarget"] = "16.0";
+    config.modResults["ios.deploymentTarget"] = IOS_DEPLOYMENT_TARGET;
     return config;
   });
 
@@ -63,7 +75,7 @@ const withEMWDAT: ConfigPlugin<EMWDATPluginProps> = (config, props) => {
     for (const key in configurations) {
       const buildSettings = configurations[key].buildSettings;
       if (buildSettings?.PRODUCT_BUNDLE_IDENTIFIER) {
-        buildSettings.IPHONEOS_DEPLOYMENT_TARGET = "16.0";
+        buildSettings.IPHONEOS_DEPLOYMENT_TARGET = IOS_DEPLOYMENT_TARGET;
       }
     }
 
@@ -121,21 +133,36 @@ done
     // UISupportedExternalAccessoryProtocols — wearables communication
     addUniqueStringToArray(plist, "UISupportedExternalAccessoryProtocols", "com.meta.ar.wearable");
 
-    // UIBackgroundModes — required for Bluetooth and external accessory
+    // UIBackgroundModes — Bluetooth LE is the baseline transport for discovery, session
+    // setup and control; `bluetooth-central` keeps it alive in the background.
+    addUniqueStringToArray(plist, "UIBackgroundModes", "bluetooth-central");
     addUniqueStringToArray(plist, "UIBackgroundModes", "bluetooth-peripheral");
     addUniqueStringToArray(plist, "UIBackgroundModes", "external-accessory");
 
     // NSBluetoothAlwaysUsageDescription
     plist.NSBluetoothAlwaysUsageDescription = bluetoothDescription;
+    plist.NSBluetoothPeripheralUsageDescription = bluetoothDescription;
 
-    // MWDAT configuration dictionary
-    const mwdatConfig: Record<string, string> = {
+    // Wi-Fi transport (SDK 0.8+) — high-bandwidth camera streaming discovers the glasses
+    // over the local network via Bonjour. Denying it falls back to Bluetooth LE without streaming.
+    plist.NSLocalNetworkUsageDescription = localNetworkDescription;
+    addUniqueStringToArray(plist, "NSBonjourServices", "_bonjour._tcp");
+
+    // MWDAT configuration dictionary. MetaAppID, ClientToken and TeamID are used for app
+    // attestation; in Developer Mode attestation is skipped and the values can stay empty.
+    const mwdatConfig: Record<string, string | { OptOut: boolean }> = {
       AppLinkURLScheme: `${urlScheme}://`,
       MetaAppID: metaAppId,
       TeamID: "$(DEVELOPMENT_TEAM)",
     };
     if (props.clientToken) {
       mwdatConfig.ClientToken = props.clientToken;
+    }
+    if (props.crashReportingOptOut) {
+      mwdatConfig.CrashReporting = { OptOut: true };
+    }
+    if (props.analyticsOptOut) {
+      mwdatConfig.Analytics = { OptOut: true };
     }
     plist.MWDAT = mwdatConfig;
 
@@ -207,6 +234,8 @@ done
     };
     addPermission("android.permission.BLUETOOTH");
     addPermission("android.permission.BLUETOOTH_CONNECT");
+    // Registration and attestation talk to Meta's backend.
+    addPermission("android.permission.INTERNET");
     manifest.manifest["uses-permission"] = permissions;
 
     const application = manifest.manifest.application?.[0];
@@ -235,6 +264,20 @@ done
           },
         });
       }
+    }
+
+    // Opt-out switches. DAM_ENABLED is intentionally not emitted — SDK 0.9 always enables
+    // the Device Access Toolkit App Model and ignores the key.
+    const addMetaDataFlag = (name: string) => {
+      if (!metaData.some((m: any) => m.$?.["android:name"] === name)) {
+        metaData.push({ $: { "android:name": name, "android:value": "true" } });
+      }
+    };
+    if (props.crashReportingOptOut) {
+      addMetaDataFlag("com.meta.wearable.mwdat.CRASH_REPORTING_OPT_OUT");
+    }
+    if (props.analyticsOptOut) {
+      addMetaDataFlag("com.meta.wearable.mwdat.ANALYTICS_OPT_OUT");
     }
 
     application["meta-data"] = metaData;

@@ -3,18 +3,21 @@ package expo.modules.emwdat
 import android.app.Activity
 import android.content.Context
 import com.meta.wearable.dat.core.Wearables
-import com.meta.wearable.dat.core.session.DeviceSessionState
-import com.meta.wearable.dat.core.session.Session
-import com.meta.wearable.dat.core.session.SessionError
 import com.meta.wearable.dat.core.selectors.AutoDeviceSelector
 import com.meta.wearable.dat.core.selectors.SpecificDeviceSelector
+import com.meta.wearable.dat.core.session.DeviceSession
+import com.meta.wearable.dat.core.session.DeviceSessionState
 import com.meta.wearable.dat.core.types.DeviceCompatibility
 import com.meta.wearable.dat.core.types.DeviceIdentifier
+import com.meta.wearable.dat.core.types.DeviceSessionError
 import com.meta.wearable.dat.core.types.DeviceType
 import com.meta.wearable.dat.core.types.LinkState
+import com.meta.wearable.dat.core.types.NavigationError
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
+import com.meta.wearable.dat.core.types.RegistrationError
 import com.meta.wearable.dat.core.types.RegistrationState
+import com.meta.wearable.dat.core.types.ThermalLevel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -33,11 +36,13 @@ object WearablesManager {
 
     // Flow collection jobs
     private var registrationJob: Job? = null
+    private var registrationErrorJob: Job? = null
     private var devicesJob: Job? = null
     private var deviceMetadataJobs: MutableMap<DeviceIdentifier, Job> = mutableMapOf()
+    private var deviceStateJobs: MutableMap<DeviceIdentifier, Job> = mutableMapOf()
 
     // Device sessions
-    private val sessions: MutableMap<String, Session> = mutableMapOf()
+    private val sessions: MutableMap<String, DeviceSession> = mutableMapOf()
     private val sessionStateJobs: MutableMap<String, Job> = mutableMapOf()
     private val sessionErrorJobs: MutableMap<String, Job> = mutableMapOf()
 
@@ -66,12 +71,18 @@ object WearablesManager {
         }
 
         logger.info("Manager", "Configuring SDK")
-        Wearables.initialize(context)
+        // Wearables.initialize returns DatResult<Unit, WearablesError> — never ignore it.
+        Wearables.initialize(context).onFailure { error, _ ->
+            throw IllegalStateException("Failed to initialize DAT SDK: ${error.description}")
+        }
         isConfigured = true
 
         setupListeners()
         logger.info("Manager", "SDK configured and listeners attached")
     }
+
+    /** Whether the app is registered in developer mode (added in SDK 0.7). */
+    fun isDevMode(): Boolean = if (isConfigured) Wearables.isDevMode else false
 
     private fun setupListeners() {
         val scope = this.scope ?: return
@@ -79,6 +90,13 @@ object WearablesManager {
         registrationJob = scope.launch {
             Wearables.registrationState.collect { state ->
                 handleRegistrationStateChange(state)
+            }
+        }
+
+        // Registration errors moved out of RegistrationState into their own flow in SDK 0.7.
+        registrationErrorJob = scope.launch {
+            Wearables.registrationErrorStream.collect { error ->
+                handleRegistrationError(error)
             }
         }
 
@@ -102,6 +120,16 @@ object WearablesManager {
         emitEvent("onRegistrationStateChange", mapOf("state" to mapped))
     }
 
+    private fun handleRegistrationError(error: RegistrationError) {
+        val mapped = mapRegistrationError(error)
+        logger.error("Manager", "Registration error", mapOf("error" to mapped))
+
+        emitEvent("onRegistrationError", mapOf(
+            "error" to mapped,
+            "message" to error.description
+        ))
+    }
+
     private fun handleDevicesChange(devices: Set<DeviceIdentifier>) {
         logger.info("Manager", "Devices changed", mapOf("count" to devices.size))
 
@@ -113,6 +141,8 @@ object WearablesManager {
         for (deviceId in removedDevices) {
             deviceMetadataJobs[deviceId]?.cancel()
             deviceMetadataJobs.remove(deviceId)
+            deviceStateJobs[deviceId]?.cancel()
+            deviceStateJobs.remove(deviceId)
             deviceNames.remove(deviceId)
             deviceCompatibilities.remove(deviceId)
             deviceLinkStates.remove(deviceId)
@@ -154,6 +184,16 @@ object WearablesManager {
                 }
             }
 
+            // Device health (thermal) — always-on, no session required (SDK 0.7+).
+            deviceStateJobs[deviceId] = currentScope.launch {
+                Wearables.getDeviceState(deviceId).collect { deviceState ->
+                    emitEvent("onDeviceStateChange", mapOf(
+                        "deviceId" to deviceId.toString(),
+                        "thermalLevel" to mapThermalLevel(deviceState.thermalLevel)
+                    ))
+                }
+            }
+
             logger.debug("Manager", "Added device listeners", mapOf("deviceId" to deviceId.toString()))
         }
 
@@ -182,7 +222,15 @@ object WearablesManager {
             AutoDeviceSelector()
         }
 
-        val session = Wearables.createSession(deviceSelector)
+        // createSession returns DatResult<DeviceSession, DeviceSessionError> since SDK 0.6.
+        // Use fold/onFailure rather than getOrElse — only those expose the typed DatError
+        // (getOrElse hands back a raw Throwable).
+        val session: DeviceSession = Wearables.createSession(deviceSelector).fold(
+            onSuccess = { it },
+            onFailure = { error, _ ->
+                throw IllegalStateException("Failed to create session: ${error.description}")
+            }
+        )
         val sessionId = UUID.randomUUID().toString()
         sessions[sessionId] = session
 
@@ -209,6 +257,7 @@ object WearablesManager {
         val session = sessions[sessionId]
             ?: throw IllegalArgumentException("Session not found: $sessionId")
         logger.info("Manager", "Starting session", mapOf("sessionId" to sessionId))
+        // Sync fire-and-forget — observe session.state for completion.
         session.start()
     }
 
@@ -219,7 +268,7 @@ object WearablesManager {
         session.stop()
     }
 
-    fun getSession(sessionId: String): Session? = sessions[sessionId]
+    fun getSession(sessionId: String): DeviceSession? = sessions[sessionId]
 
     fun removeSession(sessionId: String) {
         sessionStateJobs[sessionId]?.cancel()
@@ -242,14 +291,15 @@ object WearablesManager {
             "state" to mapped
         ))
 
-        // Auto-clean stopped sessions
+        // Stopping the session cascades to its capabilities — release the camera bookkeeping too.
         if (state == DeviceSessionState.STOPPED) {
+            CameraManager.onSessionStopped(sessionId)
             removeSession(sessionId)
         }
     }
 
-    private fun handleSessionError(sessionId: String, error: SessionError) {
-        val mapped = mapSessionError(error)
+    private fun handleSessionError(sessionId: String, error: DeviceSessionError) {
+        val mapped = mapDeviceSessionError(error)
         logger.error("Manager", "Session error", mapOf(
             "sessionId" to sessionId,
             "error" to mapped
@@ -258,7 +308,7 @@ object WearablesManager {
         emitEvent("onDeviceSessionError", mapOf(
             "sessionId" to sessionId,
             "error" to mapped,
-            "message" to error.toString()
+            "message" to error.description
         ))
     }
 
@@ -278,6 +328,32 @@ object WearablesManager {
         }
         logger.info("Manager", "Starting unregistration")
         Wearables.startUnregistration(activity)
+    }
+
+    // MARK: - Meta AI Navigation (SDK 0.7+)
+
+    fun openFirmwareUpdate(activity: Activity) {
+        if (!isConfigured) {
+            throw IllegalStateException("Wearables SDK has not been configured. Call configure() first.")
+        }
+        logger.info("Manager", "Opening firmware update")
+        Wearables.openFirmwareUpdate(activity).onFailure { error, _ ->
+            throw IllegalStateException(
+                "Could not open the Meta AI app: ${mapNavigationError(error)}"
+            )
+        }
+    }
+
+    fun openDATGlassesAppUpdate(activity: Activity) {
+        if (!isConfigured) {
+            throw IllegalStateException("Wearables SDK has not been configured. Call configure() first.")
+        }
+        logger.info("Manager", "Opening DAT glasses app update")
+        Wearables.openDATGlassesAppUpdate(activity).onFailure { error, _ ->
+            throw IllegalStateException(
+                "Could not open the Meta AI app: ${mapNavigationError(error)}"
+            )
+        }
     }
 
     // MARK: - Permissions
@@ -353,12 +429,15 @@ object WearablesManager {
     // MARK: - Serialization
 
     private fun serializeDevice(id: DeviceIdentifier): Map<String, Any> {
+        val deviceType = deviceTypes[id]
         return mapOf(
             "identifier" to id.toString(),
             "name" to (deviceNames[id] ?: "Unknown"),
             "linkState" to mapLinkState(deviceLinkStates[id] ?: LinkState.DISCONNECTED),
-            "deviceType" to mapDeviceType(deviceTypes[id]),
-            "compatibility" to mapCompatibility(deviceCompatibilities[id] ?: DeviceCompatibility.UNDEFINED)
+            "deviceType" to mapDeviceType(deviceType),
+            "compatibility" to mapCompatibility(deviceCompatibilities[id] ?: DeviceCompatibility.UNDEFINED),
+            // DeviceType.isDisplayCapable was added in SDK 0.7.
+            "supportsDisplay" to (deviceType?.isDisplayCapable ?: false)
         )
     }
 
@@ -370,13 +449,27 @@ object WearablesManager {
         LinkState.DISCONNECTED -> "disconnected"
     }
 
+    /** SDK 0.7 reshaped `RegistrationState` from a sealed class hierarchy into a plain enum. */
     private fun mapRegistrationState(state: RegistrationState): String = when (state) {
-        is RegistrationState.Unavailable -> "unavailable"
-        is RegistrationState.Available -> "available"
-        is RegistrationState.Registering -> "registering"
-        is RegistrationState.Registered -> "registered"
-        is RegistrationState.Unregistering -> "unavailable"
-        else -> "unavailable"
+        RegistrationState.UNAVAILABLE -> "unavailable"
+        RegistrationState.AVAILABLE -> "available"
+        RegistrationState.REGISTERING -> "registering"
+        RegistrationState.REGISTERED -> "registered"
+        RegistrationState.UNREGISTERING -> "unregistering"
+    }
+
+    private fun mapRegistrationError(error: RegistrationError): String = when (error) {
+        RegistrationError.ALREADY_REGISTERED -> "alreadyRegistered"
+        RegistrationError.ALREADY_UNREGISTERED -> "alreadyUnregistered"
+        RegistrationError.FAILED_TO_REGISTER -> "failedToRegister"
+        RegistrationError.FAILED_TO_UNREGISTER -> "failedToUnregister"
+        RegistrationError.META_AI_NOT_INSTALLED -> "metaAINotInstalled"
+        RegistrationError.UNKNOWN -> "unknown"
+    }
+
+    private fun mapNavigationError(error: NavigationError): String = when (error) {
+        NavigationError.META_AI_NOT_INSTALLED -> "metaAINotInstalled"
+        NavigationError.NOT_REGISTERED -> "notRegistered"
     }
 
     private fun mapPermissionStatus(status: PermissionStatus): String = when (status) {
@@ -398,9 +491,44 @@ object WearablesManager {
         DeviceType.OAKLEY_META_VANGUARD -> "oakleyMetaVanguard"
         DeviceType.META_RAYBAN_DISPLAY -> "metaRayBanDisplay"
         DeviceType.RAYBAN_META_OPTICS -> "rayBanMetaOptics"
+        DeviceType.META_GLASSES -> "metaGlasses"
         DeviceType.UNKNOWN -> "unknown"
         null -> "unknown"
-        else -> "unknown"
+    }
+
+    private fun mapThermalLevel(level: ThermalLevel): String = when (level) {
+        ThermalLevel.UNKNOWN -> "unknown"
+        ThermalLevel.NONE -> "none"
+        ThermalLevel.LIGHT -> "light"
+        ThermalLevel.MODERATE -> "moderate"
+        ThermalLevel.SEVERE -> "severe"
+        ThermalLevel.CRITICAL -> "critical"
+        ThermalLevel.EMERGENCY -> "emergency"
+        ThermalLevel.SHUTDOWN -> "shutdown"
+    }
+
+    /**
+     * `SessionError` became `DeviceSessionError` in SDK 0.7 and gained thermal/battery/peak-power
+     * cases. `CAPABILITY_ALREADY_ADDED` is surfaced as `capabilityAlreadyActive` so both platforms
+     * report the same JS error code.
+     */
+    private fun mapDeviceSessionError(error: DeviceSessionError): String = when (error) {
+        DeviceSessionError.CAPABILITY_DENIED -> "capabilityDenied"
+        DeviceSessionError.NO_ELIGIBLE_DEVICE -> "noEligibleDevice"
+        DeviceSessionError.SESSION_ALREADY_STOPPED -> "sessionAlreadyStopped"
+        DeviceSessionError.SESSION_IDLE -> "sessionIdle"
+        DeviceSessionError.CAPABILITY_ALREADY_ADDED -> "capabilityAlreadyActive"
+        DeviceSessionError.CAPABILITY_NOT_FOUND -> "capabilityNotFound"
+        DeviceSessionError.DEVICE_DISCONNECTED -> "deviceDisconnected"
+        DeviceSessionError.SESSION_ENDED_BY_DEVICE -> "sessionEndedByDevice"
+        DeviceSessionError.SESSION_ALREADY_EXISTS -> "sessionAlreadyExists"
+        DeviceSessionError.THERMAL_CRITICAL -> "thermalCritical"
+        DeviceSessionError.THERMAL_EMERGENCY -> "thermalEmergency"
+        DeviceSessionError.PEAK_POWER_SHUTDOWN -> "peakPowerShutdown"
+        DeviceSessionError.BATTERY_CRITICAL -> "batteryCritical"
+        DeviceSessionError.DAT_APP_ON_THE_GLASSES_UPDATE_REQUIRED -> "datAppOnTheGlassesUpdateRequired"
+        DeviceSessionError.DWA_UNAVAILABLE -> "dwaUnavailable"
+        DeviceSessionError.UNEXPECTED_ERROR -> "unexpectedError"
     }
 
     private fun mapDeviceSessionState(state: DeviceSessionState): String = when (state) {
@@ -410,12 +538,6 @@ object WearablesManager {
         DeviceSessionState.PAUSED -> "paused"
         DeviceSessionState.STOPPING -> "stopping"
         DeviceSessionState.STOPPED -> "stopped"
-    }
-
-    private fun mapSessionError(error: SessionError): String = when (error) {
-        SessionError.DEVICE_DISCONNECTED -> "noEligibleDevice"
-        SessionError.DEVICE_POWERED_OFF -> "noEligibleDevice"
-        else -> "unexpectedError"
     }
 
     // MARK: - Event Emission
@@ -430,9 +552,12 @@ object WearablesManager {
     fun cleanup() {
         logger.info("Manager", "Cleaning up listeners")
         registrationJob?.cancel()
+        registrationErrorJob?.cancel()
         devicesJob?.cancel()
         deviceMetadataJobs.values.forEach { it.cancel() }
         deviceMetadataJobs.clear()
+        deviceStateJobs.values.forEach { it.cancel() }
+        deviceStateJobs.clear()
         sessionStateJobs.values.forEach { it.cancel() }
         sessionStateJobs.clear()
         sessionErrorJobs.values.forEach { it.cancel() }

@@ -5,13 +5,14 @@ import type {
   CameraFacing,
   Device,
   EMWDATModuleEvents,
+  GlassesModel,
   LogLevel,
   MockDeviceKitConfig,
   Permission,
   PermissionStatus,
   PhotoCaptureFormat,
   RegistrationState,
-  StreamSessionConfig,
+  StreamConfiguration,
 } from "./EMWDAT.types";
 
 /**
@@ -35,15 +36,20 @@ declare class EMWDATNativeModule extends NativeModule<EMWDATModuleEvents> {
   createSession(deviceId?: string): Promise<string>;
   startSession(sessionId: string): Promise<void>;
   stopSession(sessionId: string): Promise<void>;
-  addStreamToSession(sessionId: string, config: Partial<StreamSessionConfig>): Promise<void>;
-  removeStreamFromSession(sessionId: string): Promise<void>;
+  addCameraToSession(sessionId: string, config: Partial<StreamConfiguration>): Promise<void>;
+  removeCameraFromSession(sessionId: string): Promise<void>;
   capturePhoto(format: string): Promise<void>;
+
+  // Meta AI navigation
+  openFirmwareUpdate(): Promise<void>;
+  openDATGlassesAppUpdate(): Promise<void>;
+  isDevMode(): Promise<boolean>;
 
   // Mock device kit
   enableMockDeviceKit(config: MockDeviceKitConfig): Promise<void>;
   disableMockDeviceKit(): Promise<void>;
   isMockDeviceKitEnabled(): Promise<boolean>;
-  pairMockDevice(): Promise<string>;
+  pairMockDevice(model?: string): Promise<string>;
   unpairMockDevice(deviceId: string): Promise<void>;
   getMockDevices(): Promise<string[]>;
   mockDevicePowerOn(id: string): Promise<void>;
@@ -55,6 +61,8 @@ declare class EMWDATNativeModule extends NativeModule<EMWDATModuleEvents> {
   mockDeviceSetCameraFeed(id: string, fileUrl: string): Promise<void>;
   mockDeviceSetCapturedImage(id: string, fileUrl: string): Promise<void>;
   mockDeviceSetCameraFeedFromCamera(id: string, facing: string): Promise<void>;
+  mockDeviceTap(id: string): Promise<void>;
+  mockDeviceTapAndHold(id: string): Promise<void>;
   mockSetPermissionStatus(permission: string, status: string): Promise<void>;
   mockSetPermissionRequestResult(permission: string, result: string): Promise<void>;
 }
@@ -156,22 +164,59 @@ export async function stopSession(sessionId: string): Promise<void> {
   return EMWDATModule.stopSession(sessionId);
 }
 
-/** Attach a camera stream capability to a session. */
-export async function addStreamToSession(
+/**
+ * Attach the camera capability to a session and start its stream.
+ *
+ * DAT SDK 0.9 consolidated streaming under `Camera`: `DeviceSession.addCamera(config)` owns
+ * the hardware resource and exposes `Camera.stream`.
+ */
+export async function addCameraToSession(
   sessionId: string,
-  config?: Partial<StreamSessionConfig>
+  config?: Partial<StreamConfiguration>
 ): Promise<void> {
-  return EMWDATModule.addStreamToSession(sessionId, config ?? {});
+  return EMWDATModule.addCameraToSession(sessionId, config ?? {});
 }
 
-/** Remove the camera stream capability from a session. */
+/** Detach the camera capability from a session. Stopping the camera cascades to its stream. */
+export async function removeCameraFromSession(sessionId: string): Promise<void> {
+  return EMWDATModule.removeCameraFromSession(sessionId);
+}
+
+/** @deprecated Use {@link addCameraToSession}. */
+export async function addStreamToSession(
+  sessionId: string,
+  config?: Partial<StreamConfiguration>
+): Promise<void> {
+  return addCameraToSession(sessionId, config);
+}
+
+/** @deprecated Use {@link removeCameraFromSession}. */
 export async function removeStreamFromSession(sessionId: string): Promise<void> {
-  return EMWDATModule.removeStreamFromSession(sessionId);
+  return removeCameraFromSession(sessionId);
 }
 
 /** Capture a photo from the active stream. Defaults to JPEG format. */
 export async function capturePhoto(format?: PhotoCaptureFormat): Promise<void> {
   return EMWDATModule.capturePhoto(format ?? "jpeg");
+}
+
+// =============================================================================
+// Meta AI navigation
+// =============================================================================
+
+/** Open the Meta AI firmware-update screen for the connected device. */
+export async function openFirmwareUpdate(): Promise<void> {
+  return EMWDATModule.openFirmwareUpdate();
+}
+
+/** Open the Meta AI DAT-glasses-app update destination for this app. */
+export async function openDATGlassesAppUpdate(): Promise<void> {
+  return EMWDATModule.openDATGlassesAppUpdate();
+}
+
+/** Whether the SDK is running in developer mode. Android only — always `false` on iOS. */
+export async function isDevMode(): Promise<boolean> {
+  return EMWDATModule.isDevMode();
 }
 
 // =============================================================================
@@ -193,9 +238,13 @@ export async function isMockDeviceKitEnabled(): Promise<boolean> {
   return EMWDATModule.isMockDeviceKitEnabled();
 }
 
-/** Pair a simulated Ray-Ban Meta device. Returns the device identifier. */
-export async function pairMockDevice(): Promise<string> {
-  return EMWDATModule.pairMockDevice();
+/**
+ * Pair a simulated pair of glasses. Returns the device identifier.
+ *
+ * @param model - Glasses model to simulate. Defaults to `"rayBanMeta"`.
+ */
+export async function pairMockDevice(model?: GlassesModel): Promise<string> {
+  return EMWDATModule.pairMockDevice(model);
 }
 
 /** Unpair a mock device by identifier. */
@@ -254,6 +303,16 @@ export async function mockDeviceSetCameraFeedFromCamera(
   facing: CameraFacing
 ): Promise<void> {
   return EMWDATModule.mockDeviceSetCameraFeedFromCamera(id, facing);
+}
+
+/** Simulate a single cap-touch tap, which pauses or resumes the active stream. */
+export async function mockDeviceTap(id: string): Promise<void> {
+  return EMWDATModule.mockDeviceTap(id);
+}
+
+/** Simulate a cap-touch tap-and-hold, which stops the active stream. */
+export async function mockDeviceTapAndHold(id: string): Promise<void> {
+  return EMWDATModule.mockDeviceTapAndHold(id);
 }
 
 /** Set a mock permission status for testing. */

@@ -1,11 +1,19 @@
 import { Platform } from "react-native";
 
 import {
+  addCameraToSession,
   addListener,
   addStreamToSession,
   capturePhoto,
   createSession,
   EMWDATModule,
+  mockDeviceTap,
+  mockDeviceTapAndHold,
+  openDATGlassesAppUpdate,
+  openFirmwareUpdate,
+  pairMockDevice,
+  removeCameraFromSession,
+  removeStreamFromSession,
 } from "../EMWDATModule";
 
 jest.mock("expo", () => {
@@ -24,9 +32,12 @@ jest.mock("expo", () => {
     createSession: jest.fn(() => Promise.resolve("session-123")),
     startSession: jest.fn(() => Promise.resolve()),
     stopSession: jest.fn(() => Promise.resolve()),
-    addStreamToSession: jest.fn(() => Promise.resolve()),
-    removeStreamFromSession: jest.fn(() => Promise.resolve()),
+    addCameraToSession: jest.fn(() => Promise.resolve()),
+    removeCameraFromSession: jest.fn(() => Promise.resolve()),
     capturePhoto: jest.fn(() => Promise.resolve()),
+    openFirmwareUpdate: jest.fn(() => Promise.resolve()),
+    openDATGlassesAppUpdate: jest.fn(() => Promise.resolve()),
+    isDevMode: jest.fn(() => Promise.resolve(false)),
     enableMockDeviceKit: jest.fn(() => Promise.resolve()),
     disableMockDeviceKit: jest.fn(() => Promise.resolve()),
     isMockDeviceKitEnabled: jest.fn(() => Promise.resolve(false)),
@@ -42,6 +53,8 @@ jest.mock("expo", () => {
     mockDeviceSetCameraFeed: jest.fn(() => Promise.resolve()),
     mockDeviceSetCapturedImage: jest.fn(() => Promise.resolve()),
     mockDeviceSetCameraFeedFromCamera: jest.fn(() => Promise.resolve()),
+    mockDeviceTap: jest.fn(() => Promise.resolve()),
+    mockDeviceTapAndHold: jest.fn(() => Promise.resolve()),
     mockSetPermissionStatus: jest.fn(() => Promise.resolve()),
     mockSetPermissionRequestResult: jest.fn(() => Promise.resolve()),
     addListener: jest.fn(() => ({ remove: jest.fn() })),
@@ -95,17 +108,65 @@ describe("EMWDATModule wrappers", () => {
       expect(native.createSession).toHaveBeenCalledWith(undefined);
     });
 
-    it("addStreamToSession defaults to empty config when called without config", async () => {
-      await addStreamToSession("session-123");
-      expect(native.addStreamToSession).toHaveBeenCalledWith("session-123", {});
+    it("addCameraToSession defaults to empty config when called without config", async () => {
+      await addCameraToSession("session-123");
+      expect(native.addCameraToSession).toHaveBeenCalledWith("session-123", {});
     });
 
-    it("addStreamToSession passes config with compressVideo", async () => {
-      await addStreamToSession("session-123", { compressVideo: true, resolution: "high" });
-      expect(native.addStreamToSession).toHaveBeenCalledWith("session-123", {
+    it("addCameraToSession passes config with compressVideo", async () => {
+      await addCameraToSession("session-123", { compressVideo: true, resolution: "high" });
+      expect(native.addCameraToSession).toHaveBeenCalledWith("session-123", {
         compressVideo: true,
         resolution: "high",
       });
+    });
+
+    it("removeCameraFromSession delegates to native", async () => {
+      await removeCameraFromSession("session-123");
+      expect(native.removeCameraFromSession).toHaveBeenCalledWith("session-123");
+    });
+
+    it("deprecated addStreamToSession alias forwards to addCameraToSession", async () => {
+      await addStreamToSession("session-legacy", { resolution: "low" });
+      expect(native.addCameraToSession).toHaveBeenCalledWith("session-legacy", {
+        resolution: "low",
+      });
+    });
+
+    it("deprecated removeStreamFromSession alias forwards to removeCameraFromSession", async () => {
+      await removeStreamFromSession("session-legacy");
+      expect(native.removeCameraFromSession).toHaveBeenCalledWith("session-legacy");
+    });
+  });
+
+  describe("Meta AI navigation", () => {
+    it("openFirmwareUpdate delegates to native", async () => {
+      await openFirmwareUpdate();
+      expect(native.openFirmwareUpdate).toHaveBeenCalled();
+    });
+
+    it("openDATGlassesAppUpdate delegates to native", async () => {
+      await openDATGlassesAppUpdate();
+      expect(native.openDATGlassesAppUpdate).toHaveBeenCalled();
+    });
+  });
+
+  describe("mock device kit", () => {
+    it("pairMockDevice passes the glasses model through", async () => {
+      await pairMockDevice("oakleyMetaVanguard");
+      expect(native.pairMockDevice).toHaveBeenCalledWith("oakleyMetaVanguard");
+    });
+
+    it("pairMockDevice passes undefined when no model is given", async () => {
+      await pairMockDevice();
+      expect(native.pairMockDevice).toHaveBeenCalledWith(undefined);
+    });
+
+    it("captouch helpers delegate to native", async () => {
+      await mockDeviceTap("mock-1");
+      await mockDeviceTapAndHold("mock-1");
+      expect(native.mockDeviceTap).toHaveBeenCalledWith("mock-1");
+      expect(native.mockDeviceTapAndHold).toHaveBeenCalledWith("mock-1");
     });
   });
 

@@ -5,7 +5,7 @@ import type {
   DeviceIdentifier,
   PhotoCaptureFormat,
   StreamingResolution,
-  StreamSessionState,
+  StreamState,
   VideoCodec,
 } from "expo-meta-wearables-dat";
 import { useState } from "react";
@@ -36,7 +36,7 @@ export function StreamPreview({
   onStopStream,
   onCapturePhoto,
 }: {
-  streamState: StreamSessionState;
+  streamState: StreamState;
   fps: number;
   frameDimensions: string;
   resolution: StreamingResolution;

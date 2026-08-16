@@ -17,7 +17,9 @@ Pod::Spec.new do |s|
   s.license        = package['license']
   s.author         = package['author']
   s.homepage       = package['homepage']
-  s.platforms      = { :ios => '16.0' }
+  # Meta Wearables DAT SDK 0.9 is built for iOS 17.2+ (see the 0.9.0 changelog:
+  # "Minimum deployment target bumped from iOS 15.2 to iOS 17.2").
+  s.platforms      = { :ios => '17.2' }
   s.swift_version  = '5.9'
   s.source         = { git: 'https://github.com/circus-kitchens/expo-meta-wearables-dat' }
   s.static_framework = true
@@ -27,7 +29,7 @@ Pod::Spec.new do |s|
   # Meta Wearables DAT SDK via Swift Package Manager
   spm_dependency(s,
     url: 'https://github.com/facebook/meta-wearables-dat-ios',
-    requirement: { kind: 'upToNextMinorVersion', minimumVersion: '0.6.0' },
+    requirement: { kind: 'upToNextMinorVersion', minimumVersion: '0.9.0' },
     products: ['MWDATCore', 'MWDATCamera', 'MWDATMockDevice']
   )
 

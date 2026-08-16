@@ -53,13 +53,24 @@ class EMWDATWebModule extends NativeModule<EMWDATModuleEvents> {
   stopSession(): Promise<void> {
     unsupported();
   }
-  addStreamToSession(): Promise<void> {
+  addCameraToSession(): Promise<void> {
     unsupported();
   }
-  removeStreamFromSession(): Promise<void> {
+  removeCameraFromSession(): Promise<void> {
     unsupported();
   }
   capturePhoto(): Promise<void> {
+    unsupported();
+  }
+
+  // Meta AI navigation
+  openFirmwareUpdate(): Promise<void> {
+    unsupported();
+  }
+  openDATGlassesAppUpdate(): Promise<void> {
+    unsupported();
+  }
+  isDevMode(): Promise<boolean> {
     unsupported();
   }
 
@@ -107,6 +118,12 @@ class EMWDATWebModule extends NativeModule<EMWDATModuleEvents> {
     unsupported();
   }
   mockDeviceSetCameraFeedFromCamera(): Promise<void> {
+    unsupported();
+  }
+  mockDeviceTap(): Promise<void> {
+    unsupported();
+  }
+  mockDeviceTapAndHold(): Promise<void> {
     unsupported();
   }
   mockSetPermissionStatus(): Promise<void> {
@@ -172,13 +189,32 @@ export async function startSession(): Promise<void> {
 export async function stopSession(): Promise<void> {
   unsupported();
 }
+export async function addCameraToSession(): Promise<void> {
+  unsupported();
+}
+export async function removeCameraFromSession(): Promise<void> {
+  unsupported();
+}
+/** @deprecated Use {@link addCameraToSession}. */
 export async function addStreamToSession(): Promise<void> {
   unsupported();
 }
+/** @deprecated Use {@link removeCameraFromSession}. */
 export async function removeStreamFromSession(): Promise<void> {
   unsupported();
 }
 export async function capturePhoto(): Promise<void> {
+  unsupported();
+}
+
+// Meta AI navigation
+export async function openFirmwareUpdate(): Promise<void> {
+  unsupported();
+}
+export async function openDATGlassesAppUpdate(): Promise<void> {
+  unsupported();
+}
+export async function isDevMode(): Promise<never> {
   unsupported();
 }
 
@@ -226,6 +262,12 @@ export async function mockDeviceSetCapturedImage(): Promise<void> {
   unsupported();
 }
 export async function mockDeviceSetCameraFeedFromCamera(): Promise<void> {
+  unsupported();
+}
+export async function mockDeviceTap(): Promise<void> {
+  unsupported();
+}
+export async function mockDeviceTapAndHold(): Promise<void> {
   unsupported();
 }
 export async function mockSetPermissionStatus(): Promise<void> {

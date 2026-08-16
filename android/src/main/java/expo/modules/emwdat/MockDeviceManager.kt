@@ -5,14 +5,17 @@ import android.net.Uri
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
 import com.meta.wearable.dat.mockdevice.MockDeviceKit
+import com.meta.wearable.dat.mockdevice.api.GlassesModel
 import com.meta.wearable.dat.mockdevice.api.MockDeviceKitConfig
 import com.meta.wearable.dat.mockdevice.api.MockDeviceKitInterface
-import com.meta.wearable.dat.mockdevice.api.MockRaybanMeta
+import com.meta.wearable.dat.mockdevice.api.MockGlasses
 import com.meta.wearable.dat.mockdevice.api.camera.CameraFacing
 
 object MockDeviceManager {
     private val logger = EMWDATLogger
-    private var devices: MutableMap<String, MockRaybanMeta> = mutableMapOf()
+
+    // SDK 0.8 renamed MockDisplaylessGlasses/MockRaybanMeta to MockGlasses.
+    private var devices: MutableMap<String, MockGlasses> = mutableMapOf()
     private var mockDeviceKit: MockDeviceKitInterface? = null
 
     private fun getKit(context: Context): MockDeviceKitInterface {
@@ -50,12 +53,27 @@ object MockDeviceManager {
 
     // MARK: - Pair / Unpair
 
-    fun pairMockDevice(context: Context): String {
+    /**
+     * Pair a simulated pair of glasses.
+     *
+     * SDK 0.8 replaced `pairRaybanMeta()` with `pairGlasses(model)`, which supports every glasses
+     * model and returns a `DatResult<MockGlasses, MockDeviceKitError>`.
+     */
+    fun pairMockDevice(context: Context, model: String? = null): String {
         val kit = getKit(context)
-        val device = kit.pairRaybanMeta()
+        val glassesModel = mapGlassesModel(model)
+        val device: MockGlasses = kit.pairGlasses(glassesModel).fold(
+            onSuccess = { it },
+            onFailure = { error, _ ->
+                throw IllegalStateException("Could not pair mock glasses: ${error.description}")
+            }
+        )
         val id = device.deviceIdentifier.toString()
         devices[id] = device
-        logger.info("MockDeviceManager", "Paired mock device", mapOf("id" to id))
+        logger.info("MockDeviceManager", "Paired mock device", mapOf(
+            "id" to id,
+            "model" to glassesModel.name
+        ))
         return id
     }
 
@@ -99,28 +117,42 @@ object MockDeviceManager {
         getDevice(id).unfold()
     }
 
+    // MARK: - Captouch (SDK 0.7+)
+
+    /** Simulate a single cap-touch tap, which pauses or resumes the active stream. */
+    fun tap(id: String) {
+        getDevice(id).services.captouch.tap()
+        logger.info("MockDeviceManager", "Captouch tap", mapOf("id" to id))
+    }
+
+    /** Simulate a cap-touch tap-and-hold, which stops the active stream. */
+    fun tapAndHold(id: String) {
+        getDevice(id).services.captouch.tapAndHold()
+        logger.info("MockDeviceManager", "Captouch tap and hold", mapOf("id" to id))
+    }
+
     // MARK: - Camera (file-based)
 
     fun setCameraFeed(id: String, fileUrl: String) {
         val device = getDevice(id)
         val uri = parseUri(fileUrl)
-        device.services.cameraKit.setCameraFeed(uri)
+        device.services.camera.setCameraFeed(uri)
         logger.info("MockDeviceManager", "Set camera feed", mapOf("id" to id, "uri" to uri.toString()))
     }
 
     fun setCapturedImage(id: String, fileUrl: String) {
         val device = getDevice(id)
         val uri = parseUri(fileUrl)
-        device.services.cameraKit.setCapturedImage(uri)
+        device.services.camera.setCapturedImage(uri)
         logger.info("MockDeviceManager", "Set captured image", mapOf("id" to id, "uri" to uri.toString()))
     }
 
-    // MARK: - Camera (phone camera — new in SDK 0.6)
+    // MARK: - Camera (phone camera)
 
     fun setCameraFeedFromCamera(id: String, facing: String) {
         val device = getDevice(id)
         val cameraFacing = if (facing == "back") CameraFacing.BACK else CameraFacing.FRONT
-        device.services.cameraKit.setCameraFeed(cameraFacing)
+        device.services.camera.setCameraFeed(cameraFacing)
         logger.info("MockDeviceManager", "Set camera feed from camera", mapOf("id" to id, "facing" to facing))
     }
 
@@ -150,8 +182,17 @@ object MockDeviceManager {
 
     // MARK: - Helpers
 
-    private fun getDevice(id: String): MockRaybanMeta {
+    private fun getDevice(id: String): MockGlasses {
         return devices[id] ?: throw IllegalArgumentException("Mock device not found: $id")
+    }
+
+    /** Maps the JS `GlassesModel` string onto the SDK enum, defaulting to Ray-Ban Meta. */
+    private fun mapGlassesModel(model: String?): GlassesModel = when (model) {
+        "oakleyMetaHSTN" -> GlassesModel.OAKLEY_META_HSTN
+        "oakleyMetaVanguard" -> GlassesModel.OAKLEY_META_VANGUARD
+        "rayBanMetaOptics" -> GlassesModel.RAYBAN_META_OPTICS
+        "metaGlasses" -> GlassesModel.META_GLASSES
+        else -> GlassesModel.RAYBAN_META
     }
 
     private fun parseUri(fileUrl: String): Uri {

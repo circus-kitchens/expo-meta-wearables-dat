@@ -20,7 +20,9 @@ public class EMWDATModule: Module {
             "onCompatibilityChange",
             "onDeviceSessionStateChange",
             "onDeviceSessionError",
-            "onCapabilityStateChange"
+            "onCapabilityStateChange",
+            "onCameraStateChange",
+            "onDeviceStateChange"
         )
 
         // MARK: - Lifecycle
@@ -32,14 +34,14 @@ public class EMWDATModule: Module {
                     self?.sendEvent(name, body)
                 }
                 WearablesManager.shared.setEventEmitter(emitter)
-                StreamSessionManager.shared.setEventEmitter(emitter)
+                CameraManager.shared.setEventEmitter(emitter)
             }
         }
 
         OnDestroy {
             self.logger.info("Module", "Module destroyed")
             Task { @MainActor in
-                StreamSessionManager.shared.destroy()
+                CameraManager.shared.destroy()
                 WearablesManager.shared.cleanup()
             }
         }
@@ -132,8 +134,6 @@ public class EMWDATModule: Module {
                         promise.reject("HANDLE_URL_REGISTRATION_ERROR", "\(error)")
                     case .unregistrationError:
                         promise.reject("HANDLE_URL_UNREGISTRATION_ERROR", "\(error)")
-                    @unknown default:
-                        promise.reject("HANDLE_URL_ERROR", "\(error)")
                     }
                 } catch {
                     self.logger.error("Module", "handleUrl failed", error: error)
@@ -224,21 +224,25 @@ public class EMWDATModule: Module {
             }
         }
 
-        AsyncFunction("addStreamToSession") { (sessionId: String, config: [String: Any], promise: Promise) in
+        // MARK: - Camera Capability
+
+        AsyncFunction("addCameraToSession") { (sessionId: String, config: [String: Any], promise: Promise) in
             Task { @MainActor in
                 do {
-                    let sessionConfig = StreamSessionManager.parseConfig(from: config)
-                    try await StreamSessionManager.shared.addStreamToSession(sessionId: sessionId, config: sessionConfig)
+                    let streamConfig = CameraManager.parseConfig(from: config)
+                    try CameraManager.shared.addCameraToSession(sessionId: sessionId, config: streamConfig)
                     promise.resolve(nil)
+                } catch let error as DeviceSessionError {
+                    promise.reject("CAMERA_ADD_FAILED", error.description)
                 } catch {
-                    promise.reject("STREAM_ADD_FAILED", error.localizedDescription)
+                    promise.reject("CAMERA_ADD_FAILED", error.localizedDescription)
                 }
             }
         }
 
-        AsyncFunction("removeStreamFromSession") { (sessionId: String, promise: Promise) in
+        AsyncFunction("removeCameraFromSession") { (sessionId: String, promise: Promise) in
             Task { @MainActor in
-                await StreamSessionManager.shared.removeStreamFromSession(sessionId: sessionId)
+                CameraManager.shared.removeCameraFromSession(sessionId: sessionId)
                 promise.resolve(nil)
             }
         }
@@ -248,13 +252,42 @@ public class EMWDATModule: Module {
         AsyncFunction("capturePhoto") { (format: String, promise: Promise) in
             Task { @MainActor in
                 let photoFormat: PhotoCaptureFormat = format == "heic" ? .heic : .jpeg
-                let success = StreamSessionManager.shared.capturePhoto(format: photoFormat)
+                let success = CameraManager.shared.capturePhoto(format: photoFormat)
                 if success {
                     promise.resolve(nil)
                 } else {
-                    promise.reject("CAPTURE_FAILED", "Failed to capture photo - stream may not be active")
+                    promise.reject("CAPTURE_FAILED", "Failed to capture photo - the stream may not be streaming")
                 }
             }
+        }
+
+        // MARK: - Meta AI Navigation
+
+        AsyncFunction("openFirmwareUpdate") { (promise: Promise) in
+            Task { @MainActor in
+                do {
+                    try await WearablesManager.shared.openFirmwareUpdate()
+                    promise.resolve(nil)
+                } catch {
+                    promise.reject("NAVIGATION_FAILED", error.localizedDescription)
+                }
+            }
+        }
+
+        AsyncFunction("openDATGlassesAppUpdate") { (promise: Promise) in
+            Task { @MainActor in
+                do {
+                    try await WearablesManager.shared.openDATGlassesAppUpdate()
+                    promise.resolve(nil)
+                } catch {
+                    promise.reject("NAVIGATION_FAILED", error.localizedDescription)
+                }
+            }
+        }
+
+        /// Android-only (`Wearables.isDevMode`); reported as `false` on iOS so the JS API stays uniform.
+        AsyncFunction("isDevMode") { (promise: Promise) in
+            promise.resolve(false)
         }
 
         // MARK: - Mock Device Kit (DEBUG only)
@@ -285,10 +318,14 @@ public class EMWDATModule: Module {
             }
         }
 
-        AsyncFunction("pairMockDevice") { (promise: Promise) in
+        AsyncFunction("pairMockDevice") { (model: String?, promise: Promise) in
             Task { @MainActor in
-                let id = MockDeviceManager.shared.pairMockDevice()
-                promise.resolve(id)
+                do {
+                    let id = try MockDeviceManager.shared.pairMockDevice(model: model)
+                    promise.resolve(id)
+                } catch {
+                    promise.reject("MOCK_DEVICE_ERROR", error.localizedDescription)
+                }
             }
         }
 
@@ -420,7 +457,29 @@ public class EMWDATModule: Module {
         AsyncFunction("mockDeviceSetCameraFeedFromCamera") { (id: String, facing: String, promise: Promise) in
             Task { @MainActor in
                 do {
-                    try await MockDeviceManager.shared.setCameraFeedFromCamera(id: id, facing: facing)
+                    try MockDeviceManager.shared.setCameraFeedFromCamera(id: id, facing: facing)
+                    promise.resolve(nil)
+                } catch {
+                    promise.reject("MOCK_DEVICE_ERROR", error.localizedDescription)
+                }
+            }
+        }
+
+        AsyncFunction("mockDeviceTap") { (id: String, promise: Promise) in
+            Task { @MainActor in
+                do {
+                    try MockDeviceManager.shared.tap(id: id)
+                    promise.resolve(nil)
+                } catch {
+                    promise.reject("MOCK_DEVICE_ERROR", error.localizedDescription)
+                }
+            }
+        }
+
+        AsyncFunction("mockDeviceTapAndHold") { (id: String, promise: Promise) in
+            Task { @MainActor in
+                do {
+                    try MockDeviceManager.shared.tapAndHold(id: id)
                     promise.resolve(nil)
                 } catch {
                     promise.reject("MOCK_DEVICE_ERROR", error.localizedDescription)
@@ -464,7 +523,6 @@ public class EMWDATModule: Module {
         case .available: return "available"
         case .registering: return "registering"
         case .registered: return "registered"
-        @unknown default: return "unavailable"
         }
     }
 
@@ -478,6 +536,9 @@ public class EMWDATModule: Module {
 
     // MARK: - Error Descriptions
 
+    // These SDK error enums are all `@frozen`, so exhaustive switches stay valid
+    // without an `@unknown default` case.
+
     private func describeWearablesError(_ error: WearablesError) -> String {
         switch error {
         case .internalError:
@@ -485,9 +546,7 @@ public class EMWDATModule: Module {
         case .alreadyConfigured:
             return "Wearables SDK is already configured."
         case .configurationError:
-            return "SDK configuration error. Check Info.plist MWDAT dictionary (MetaAppID, ClientToken, AppLinkURLScheme)."
-        @unknown default:
-            return "Unexpected SDK error."
+            return "SDK configuration error. Check Info.plist MWDAT dictionary (MetaAppID, ClientToken, TeamID, AppLinkURLScheme)."
         }
     }
 
@@ -496,15 +555,15 @@ public class EMWDATModule: Module {
         case .alreadyRegistered:
             return "Device is already registered."
         case .configurationInvalid:
-            return "MWDAT configuration is invalid. Check Info.plist MWDAT dictionary (MetaAppID, ClientToken, AppLinkURLScheme). Ensure Developer Mode is enabled in the Meta AI app."
+            return "MWDAT configuration is invalid. Check Info.plist MWDAT dictionary (MetaAppID, ClientToken, TeamID, AppLinkURLScheme). Ensure Developer Mode is enabled in the Meta AI app."
         case .metaAINotInstalled:
             return "Meta AI app is not installed on this device."
         case .networkUnavailable:
             return "Network is unavailable."
+        case .timeout:
+            return "Registration timed out."
         case .unknown:
             return "Unknown registration error."
-        @unknown default:
-            return "Unexpected registration error."
         }
     }
 
@@ -516,10 +575,10 @@ public class EMWDATModule: Module {
             return "MWDAT configuration is invalid. Check Info.plist MWDAT dictionary."
         case .metaAINotInstalled:
             return "Meta AI app is not installed on this device."
+        case .timeout:
+            return "Unregistration timed out."
         case .unknown:
             return "Unknown unregistration error."
-        @unknown default:
-            return "Unexpected unregistration error."
         }
     }
 }
